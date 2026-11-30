@@ -2641,6 +2641,45 @@ get_dgb_node_uptime() {
 }
 
 
+# Is one of a node's wallets being rescanned? Sets DGB_RESCAN_Q_PROGRESS (0 to 1), _WALLET and _SECS (empty if none).
+# Asks each loaded wallet with a short time limit, so a busy node can't hold up the Dashboard.
+#
+# Usage: get_dgb_wallet_rescan [-testnet]
+get_dgb_wallet_rescan() {
+    DGB_RESCAN_Q_PROGRESS=""; DGB_RESCAN_Q_WALLET=""; DGB_RESCAN_Q_SECS=""
+    local wallets info rest name scan re_name='"([^"]*)"' re_scan='"scanning":[[:space:]]*\{([^}]*)\}'
+    wallets=$($DGB_CLI -rpcclienttimeout=2 "$@" listwallets 2>/dev/null) || return
+    rest=$wallets
+    while [[ $rest =~ $re_name ]]; do
+        name=${BASH_REMATCH[1]}
+        rest=${rest#*\"$name\"}
+        info=$($DGB_CLI -rpcclienttimeout=2 "$@" -rpcwallet="$name" getwalletinfo 2>/dev/null)
+        if [[ $info =~ $re_scan ]]; then
+            scan=${BASH_REMATCH[1]}
+            dgb_json_get "$scan" progress; DGB_RESCAN_Q_PROGRESS=$REPLY
+            dgb_json_get "$scan" duration; DGB_RESCAN_Q_SECS=$REPLY
+            DGB_RESCAN_Q_WALLET=${name:-default}
+            return
+        fi
+    done
+}
+
+
+# Is a node building one of its indexes? Sets DGB_INDEX_Q_NAME and DGB_INDEX_Q_HEIGHT for the first index that isn't
+# synced (empty if they all are).
+#
+# Usage: get_dgb_index_build [-testnet]
+get_dgb_index_build() {
+    DGB_INDEX_Q_NAME=""; DGB_INDEX_Q_HEIGHT=""
+    local info re='"([^"]+)":[[:space:]]*\{[[:space:]]*"synced":[[:space:]]*false,[[:space:]]*"best_block_height":[[:space:]]*([0-9]+)'
+    info=$($DGB_CLI -rpcclienttimeout=2 "$@" getindexinfo 2>/dev/null) || return
+    if [[ $info =~ $re ]]; then
+        DGB_INDEX_Q_NAME=${BASH_REMATCH[1]}
+        DGB_INDEX_Q_HEIGHT=${BASH_REMATCH[2]}
+    fi
+}
+
+
 # Get a node's onion (Tor) address into REPLY, without jq: the first .onion address in getnetworkinfo's localaddresses
 # (empty if it has none, or the node doesn't answer).
 #
@@ -2668,6 +2707,21 @@ get_dgb_mempool() {
         while [[ $DGB_MEMPOOL_Q_TOTALFEE == *0 ]]; do DGB_MEMPOOL_Q_TOTALFEE=${DGB_MEMPOOL_Q_TOTALFEE%0}; done
         DGB_MEMPOOL_Q_TOTALFEE=${DGB_MEMPOOL_Q_TOTALFEE%.}
     fi
+}
+
+
+# Was the node started to reindex (-reindex or -reindex-chainstate on its command line)? REPLY = YES or NO. Reads the
+# node's process number from its .pid file and its command line from /proc - all within bash, no program started.
+#
+# Usage: dgb_is_reindexing <the node's .pid file>
+dgb_is_reindexing() {
+    REPLY="NO"
+    local pid arg
+    [ -r "$1" ] && read -r pid < "$1" 2>/dev/null
+    [[ "$pid" =~ ^[0-9]+$ ]] && [ -r "/proc/$pid/cmdline" ] || return 0
+    while IFS= read -r -d '' arg; do
+        [[ "$arg" == -reindex* ]] && { REPLY="YES"; return 0; }
+    done < "/proc/$pid/cmdline"
 }
 
 
@@ -3755,6 +3809,7 @@ if [ "$DGB_STATUS" = "running" ] && [ "$dgb_hold" != "YES" ]; then
     if [ $(( SECONDS - ${dgb_network_height_at:--100} )) -ge 30 ]; then
         dgb_network_height_at=$SECONDS
         DGB_NETWORK_HEIGHT=$(get_dgb_network_height)
+        dgb_is_reindexing "$DGB_SETTINGS_LOCATION/digibyted.pid"; DGB_REINDEXING=$REPLY
     fi
 
     # Get the DigiByte Core sync progress (mainnet, testnet, regtest, signet)
@@ -3822,6 +3877,20 @@ if [ "$DGB_STATUS" = "running" ] && [ "$dgb_hold" != "YES" ]; then
 
   # Get primary DigiByted Node Uptime (and when it was first online)
   get_dgb_node_uptime dgb
+
+  # A wallet being rescanned (checked every 3 seconds), or an index being built on a synced node (every 10 seconds)
+  if [ $(( SECONDS - ${dgb_rescan_checked:--100} )) -ge 3 ]; then
+      dgb_rescan_checked=$SECONDS
+      get_dgb_wallet_rescan
+      DGB_RESCAN_PROGRESS=$DGB_RESCAN_Q_PROGRESS; DGB_RESCAN_WALLET=$DGB_RESCAN_Q_WALLET; DGB_RESCAN_SECS=$DGB_RESCAN_Q_SECS
+  fi
+  if [ "$DGB_BLOCKSYNC_PROGRESS" = "synced" ] && [ $(( SECONDS - ${dgb_index_checked:--100} )) -ge 10 ]; then
+      dgb_index_checked=$SECONDS
+      get_dgb_index_build
+      DGB_INDEX_NAME=$DGB_INDEX_Q_NAME; DGB_INDEX_HEIGHT=$DGB_INDEX_Q_HEIGHT
+  elif [ "$DGB_BLOCKSYNC_PROGRESS" != "synced" ]; then
+      DGB_INDEX_NAME=""
+  fi
 
   # Show port warning if connections are less than or equal to 7
   # (one getnetworkinfo call gives the total and the in/out counts)
@@ -3937,6 +4006,7 @@ if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ] && [ "$dgb2_ho
     if [ $(( SECONDS - ${dgb2_network_height_at:--100} )) -ge 30 ]; then
         dgb2_network_height_at=$SECONDS
         DGB2_NETWORK_HEIGHT=$(get_dgb_network_height -testnet)
+        dgb_is_reindexing "$DGB_SETTINGS_LOCATION/digibyted-testnet.pid"; DGB2_REINDEXING=$REPLY
     fi
     dgb2_sync_out=$(DGB_SYNC_NETWORK_HEIGHT=$DGB2_NETWORK_HEIGHT DGB_SYNC_SHOW_HEADERS=YES get_dgb_sync_value -testnet)
     DGB2_BLOCKSYNC_VALUE_QUERY=${dgb2_sync_out%% *}
@@ -4004,6 +4074,20 @@ if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ] && [ "$dgb2_ho
 
   # Get secondary DigiByted Node Uptime (and when it was first online)
   get_dgb_node_uptime dgb2 -testnet
+
+  # A wallet being rescanned (checked every 3 seconds), or an index being built on a synced node (every 10 seconds)
+  if [ $(( SECONDS - ${dgb2_rescan_checked:--100} )) -ge 3 ]; then
+      dgb2_rescan_checked=$SECONDS
+      get_dgb_wallet_rescan -testnet
+      DGB2_RESCAN_PROGRESS=$DGB_RESCAN_Q_PROGRESS; DGB2_RESCAN_WALLET=$DGB_RESCAN_Q_WALLET; DGB2_RESCAN_SECS=$DGB_RESCAN_Q_SECS
+  fi
+  if [ "$DGB2_BLOCKSYNC_PROGRESS" = "synced" ] && [ $(( SECONDS - ${dgb2_index_checked:--100} )) -ge 10 ]; then
+      dgb2_index_checked=$SECONDS
+      get_dgb_index_build -testnet
+      DGB2_INDEX_NAME=$DGB_INDEX_Q_NAME; DGB2_INDEX_HEIGHT=$DGB_INDEX_Q_HEIGHT
+  elif [ "$DGB2_BLOCKSYNC_PROGRESS" != "synced" ]; then
+      DGB2_INDEX_NAME=""
+  fi
 
 # Show port warning if connections are less than or equal to 7
   # (one getnetworkinfo call gives the total and the in/out counts)
@@ -5198,55 +5282,34 @@ temperature_bar() {
     REPLY="${colour}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( length - used ))}${dbcol_rst}"
 }
 
-# While a node is doing its initial sync, its BLOCK HEIGHT row shows how far it has got, in two stages:
-#  1. SYNC HEADERS - while the node is fetching the block headers (the block height hardly moves then): a bar for the
-#     headers received out of the network's height (as the node's peers report it).
-#  2. SYNC BLOCKS - once the headers are in and the blocks are being downloaded: a bar for the sync progress.
-# Each shows a bar (rounded down, so it is never full early), the percentage, and the count on the right (and the
-# blockchain size in stage 2). The longest bar that fits with all of that is used: 100 blocks (one per 1%), 50 (2%),
-# 40 (2.5%), 25 (4%), 20 (5%) or 10 (10%); if even 10 doesn't fit, the size (or "of <network height>") is left out to
-# make room, then the bar. Once synced, it is the BLOCK HEIGHT row again.
-# Returns 1 (and shows nothing) if the node is synced.
+# A row with a progress bar, for the node's progress rows (SYNC HEADERS, SYNC BLOCKS, WALLET RESCAN, BUILD INDEX):
+# the bar (rounded down, so it is never full early), the percentage, and some text on the right. The longest bar that
+# fits with the first right-hand text is used: 100 blocks (one per 1%), 50 (2%), 40 (2.5%), 25 (4%), 20 (5%) or 10
+# (10%). If even 10 won't fit, the shorter right-hand texts are tried (with 20 or 10 blocks), then no bar.
 #
-# Usage: display_sync_progress_row <sync % (e.g. "45.23 ")> <sync progress ("synced" or not)> <block count> <size>
-#                                  <headers> <network height>
-display_sync_progress_row() {
-    [ "$2" = "synced" ] && return 1
-    local perc=${1%% *}
-    [[ "$perc" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
-    local whole=${perc%%.*}
-    [ "$whole" -ge 100 ] && return 1
-    local headers=${5:-0} network=${6:-0} leftcol rights hundredths fill_colour
-    [[ "$headers" =~ ^[0-9]+$ ]] || headers=0
-    [[ "$network" =~ ^[0-9]+$ ]] || network=0
-
-    if [ "$network" -gt 0 ] && [ "$headers" -lt $(( network - 100 )) ]; then
-        # Stage 1: headers (the percentage worked out from the counts, to 2 decimal places)
-        hundredths=$(( headers * 10000 / network ))
-        printf -v perc '%d.%02d' $(( hundredths / 100 )) $(( hundredths % 100 ))
-        local headers_f network_f
-        printf -v headers_f "%'d" "$headers"; printf -v network_f "%'d" "$network"
-        leftcol=" ║                ║   SYNC HEADERS ║  "
-        fill_colour="\e[37m"    # light grey, so the headers stage looks different from the blocks stage (white)
-        rights=()
-        for len in 100 50 40 25 20 10; do rights+=("$len|$headers_f of $network_f Headers"); done
-        rights+=("20|$headers_f Headers" "10|$headers_f Headers" "0|$headers_f Headers")
-    else
-        # Stage 2: blocks (the % in hundredths, 45.23 -> 4523)
-        local frac=${perc#*.}
-        [ "$frac" = "$perc" ] && frac=""
-        frac="${frac}00"; frac=${frac:0:2}
-        hundredths=$(( whole * 100 + 10#$frac ))
-        leftcol=" ║                ║    SYNC BLOCKS ║  "
-        fill_colour="$dbcol_bwht"
-        rights=()
-        for len in 100 50 40 25 20 10; do rights+=("$len|$3 Blocks | Size: ${4}b"); done
-        rights+=("20|$3 Blocks" "10|$3 Blocks" "0|$3 Blocks")
-    fi
-
-    local bar="■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■" try3 len3 len4 used
-    for try in "${rights[@]}"; do
-        local blocks=${try%%|*} right=${try#*|}
+# Usage: dgnt_bar_row <label (up to 14 characters)> <progress in hundredths of a % (45.23% = 4523)> <fill colour>
+#                     <right-hand text> [shorter right-hand text...]
+dgnt_bar_row() {
+    local label=$1 hundredths=$2 fill_colour=$3
+    shift 3
+    [ "$hundredths" -lt 0 ] && hundredths=0
+    [ "$hundredths" -gt 10000 ] && hundredths=10000
+    local leftcol perc
+    printf -v leftcol ' ║                ║ %14s ║  ' "$label"
+    printf -v perc '%d.%02d' $(( hundredths / 100 )) $(( hundredths % 100 ))
+    local tries=() len right first=YES
+    for right in "$@"; do
+        if [ "$first" = "YES" ]; then
+            for len in 100 50 40 25 20 10; do tries+=("$len|$right"); done
+            first=NO
+        else
+            tries+=("20|$right" "10|$right")
+        fi
+    done
+    tries+=("0|${!#}")
+    local bar="■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■" try try3 len3 len4 used blocks
+    for try in "${tries[@]}"; do
+        blocks=${try%%|*}; right=${try#*|}
         used=$(( hundredths * blocks / 10000 ))
         if [ "$blocks" -gt 0 ]; then
             try3="${fill_colour}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( blocks - used ))}${dbcol_rst}  ${perc} %"
@@ -5260,6 +5323,87 @@ display_sync_progress_row() {
             return 0
         fi
     done
+}
+
+# While a node is doing its initial sync, its BLOCK HEIGHT row becomes a progress row with a bar - one at a time, for
+# whatever the node is mainly doing, to show that it is getting on and roughly how much is left:
+#  - SYNC HEADERS while the block headers are still arriving (blocks hardly move then): headers received out of the
+#    network's height (as the node's peers report it), with a light grey bar, so it looks different from the blocks.
+#  - SYNC BLOCKS once the headers are in: the sync progress, with a white bar.
+#  - REINDEX instead of SYNC BLOCKS if the node was started with -reindex (rebuilding from the block files on disk).
+# Once synced, it is the BLOCK HEIGHT row again. Returns 1 (and shows nothing) if the node is synced.
+#
+# Usage: display_sync_progress_row <sync % (e.g. "45.23 ")> <sync progress ("synced" or not)> <block count> <size>
+#                                  <headers> <network height> <reindexing (YES/NO)>
+display_sync_progress_row() {
+    [ "$2" = "synced" ] && return 1
+    local perc=${1%% *}
+    [[ "$perc" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
+    local whole=${perc%%.*}
+    [ "$whole" -ge 100 ] && return 1
+    local headers=${5:-0} network=${6:-0}
+    [[ "$headers" =~ ^[0-9]+$ ]] || headers=0
+    [[ "$network" =~ ^[0-9]+$ ]] || network=0
+
+    if [ "$7" != "YES" ] && [ "$network" -gt 0 ] && [ "$headers" -lt $(( network - 100 )) ]; then
+        local headers_f network_f
+        printf -v headers_f "%'d" "$headers"; printf -v network_f "%'d" "$network"
+        dgnt_bar_row "SYNC HEADERS" $(( headers * 10000 / network )) "\e[37m" \
+            "$headers_f of $network_f Headers" "$headers_f Headers"
+        return 0
+    fi
+
+    # The sync % in hundredths (45.23 -> 4523)
+    local frac=${perc#*.} label="SYNC BLOCKS"
+    [ "$frac" = "$perc" ] && frac=""
+    frac="${frac}00"; frac=${frac:0:2}
+    [ "$7" = "YES" ] && label="REINDEX"
+    dgnt_bar_row "$label" $(( whole * 100 + 10#$frac )) "$dbcol_bwht" \
+        "$3 Blocks | Size: ${4}b" "$3 Blocks"
+    return 0
+}
+
+# WALLET RESCAN row, while one of a node's wallets is being rescanned (e.g. after restoring or importing a wallet, the
+# node reads the blockchain again to find its transactions, which can take a long time on a Raspberry Pi). Shown under
+# the BLOCK HEIGHT row, with the divider above it. Nothing is shown if no wallet is being rescanned.
+#
+# Usage: display_wallet_rescan_row <progress (0 to 1, empty if none)> <wallet name> <seconds so far>
+display_wallet_rescan_row() {
+    [[ "$1" =~ ^[0-9]*\.?[0-9]+([eE]-?[0-9]+)?$ ]] || return 0
+    local hundredths secs=${3:-0} name=${2:-default} took
+    hundredths=$(awk -v p="$1" 'BEGIN { printf "%d", p * 10000 }')
+    [[ "$secs" =~ ^[0-9]+$ ]] || secs=0
+    if [ "$secs" -ge 3600 ]; then
+        took="$(( secs / 3600 )) hr $(( secs % 3600 / 60 )) min"
+    else
+        took="$(( secs / 60 )) min $(( secs % 60 )) sec"
+    fi
+    echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
+    dgnt_bar_row "WALLET RESCAN" "$hundredths" "$dbcol_bwht" "Wallet: $name | $took" "Wallet: $name" "$name"
+}
+
+# BUILD INDEX row, while a node that is already synced is building one of its indexes - e.g. one that was switched on
+# later, such as the transaction index (during the first sync the indexes keep up with the blocks, so it isn't shown).
+# Shown under the BLOCK HEIGHT row, with the divider above it.
+#
+# Usage: display_index_build_row <index name, empty if none> <index height> <block count>
+display_index_build_row() {
+    [ -n "$1" ] || return 0
+    local height=${2:-0} blocks=${3//,/} name
+    [[ "$height" =~ ^[0-9]+$ ]] || height=0
+    [[ "$blocks" =~ ^[0-9]+$ ]] && [ "$blocks" -gt 0 ] || return 0
+    case "$1" in
+        txindex) name="Transaction index" ;;
+        coinstatsindex) name="Coin stats index" ;;
+        "basic block filter index") name="Block filter index" ;;
+        digidollarstatsindex) name="DigiDollar stats index" ;;
+        *) name=$1 ;;
+    esac
+    local height_f blocks_f
+    printf -v height_f "%'d" "$height"; printf -v blocks_f "%'d" "$blocks"
+    echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
+    dgnt_bar_row "BUILD INDEX" $(( height * 10000 / blocks )) "$dbcol_bwht" \
+        "$name | $height_f of $blocks_f Blocks" "$name" "${1:0:20}"
 }
 
 # Does a row have room for a usage bar of the given length (+ 2 spaces), with at least one space before its right-hand
@@ -5688,13 +5832,16 @@ if [ "$DGB_STATUS" = "running" ]; then # Only display if primary DigiByte Node i
     esac
 
     # While syncing, a SYNC HEADERS / SYNC BLOCKS row with a bar; once synced, BLOCK HEIGHT
-    if ! display_sync_progress_row "$DGB_BLOCKSYNC_PERC" "$DGB_BLOCKSYNC_PROGRESS" "$DGB_BLOCKCOUNT_FORMATTED" "$DGB_BLOCKCHAIN_SIZE" "$DGB_HEADERS" "$DGB_NETWORK_HEIGHT"; then
+    if ! display_sync_progress_row "$DGB_BLOCKSYNC_PERC" "$DGB_BLOCKSYNC_PROGRESS" "$DGB_BLOCKCOUNT_FORMATTED" "$DGB_BLOCKCHAIN_SIZE" "$DGB_HEADERS" "$DGB_NETWORK_HEIGHT" "$DGB_REINDEXING"; then
         if [ $term_width -gt 90 ]; then 
             printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight_long}s %33s %-3s\n" "$DGB_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB_BLOCKSYNC_PERC% | Size: ${DGB_BLOCKCHAIN_SIZE}b ]" " ║ "
         else
             printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight}s %19s %-3s\n" "$DGB_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB_BLOCKSYNC_PERC% ]" " ║ "
         fi
     fi
+    # A wallet being rescanned / an index being built (only while it is happening)
+    display_wallet_rescan_row "$DGB_RESCAN_PROGRESS" "$DGB_RESCAN_WALLET" "$DGB_RESCAN_SECS"
+    [ "$DGB_BLOCKSYNC_PROGRESS" = "synced" ] && display_index_build_row "$DGB_INDEX_NAME" "$DGB_INDEX_HEIGHT" "$DGB_BLOCKCOUNT_LOCAL"
 
     if [[ ( "$SM_DISPLAY_MAINNET_MEMPOOL" = "YES" && "$DGB_NETWORK_CURRENT" = "MAINNET" ) || ( "$SM_DISPLAY_TESTNET_MEMPOOL" = "YES" && "$DGB_NETWORK_CURRENT" = "TESTNET" ) ]]; then
 
@@ -5819,13 +5966,16 @@ if [ "$DGB_DUAL_NODE" = "YES" ]; then
         DGB2_BLOCKCHAIN_SIZE=$DGB_DATA_DISKUSED_TEST_HR
 
         # While syncing, a SYNC HEADERS / SYNC BLOCKS row with a bar; once synced, BLOCK HEIGHT
-        if ! display_sync_progress_row "$DGB2_BLOCKSYNC_PERC" "$DGB2_BLOCKSYNC_PROGRESS" "$DGB2_BLOCKCOUNT_FORMATTED" "$DGB2_BLOCKCHAIN_SIZE" "$DGB2_HEADERS" "$DGB2_NETWORK_HEIGHT"; then
+        if ! display_sync_progress_row "$DGB2_BLOCKSYNC_PERC" "$DGB2_BLOCKSYNC_PROGRESS" "$DGB2_BLOCKCOUNT_FORMATTED" "$DGB2_BLOCKCHAIN_SIZE" "$DGB2_HEADERS" "$DGB2_NETWORK_HEIGHT" "$DGB2_REINDEXING"; then
             if [ $term_width -gt 90 ]; then 
                 printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight_long}s %33s %-3s\n" "$DGB2_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB2_BLOCKSYNC_PERC% | Size: ${DGB2_BLOCKCHAIN_SIZE}b ]" " ║ "
             else
                 printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight}s %19s %-3s\n" "$DGB2_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB2_BLOCKSYNC_PERC% ]" " ║ "
             fi
         fi
+        # A wallet being rescanned / an index being built (only while it is happening)
+        display_wallet_rescan_row "$DGB2_RESCAN_PROGRESS" "$DGB2_RESCAN_WALLET" "$DGB2_RESCAN_SECS"
+        [ "$DGB2_BLOCKSYNC_PROGRESS" = "synced" ] && display_index_build_row "$DGB2_INDEX_NAME" "$DGB2_INDEX_HEIGHT" "$DGB2_BLOCKCOUNT_LOCAL"
 
 
         if [ "$SM_DISPLAY_TESTNET_MEMPOOL" = "YES" ] && [ "$DGB2_MEMPOOL_LOADED" = true ] && [ "$DGB2_BLOCKSYNC_PROGRESS" = "synced" ] && [ "$DGB2_MEMPOOL_DISPLAY_COUNTER" -lt "$SM_MEMPOOL_DISPLAY_TIMEOUT" ]; then
