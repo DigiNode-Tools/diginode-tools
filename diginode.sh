@@ -5125,6 +5125,24 @@ usage_bar() {
     REPLY="${colour}${bar_used:0:used}${dbcol_rst}\e[90m${bar_free:0:$(( 10 - used ))}${dbcol_rst}"
 }
 
+# A temperature bar for the TEMPERATURE row (Raspberry Pi only), in REPLY: how close the Pi is to 80 °C, where it
+# slows itself down (Raspberry Pi 4 and 5) - a full bar is 80 °C, each block 8 °C. White normally, yellow from 70 °C,
+# red at 80 °C or more. Empty if the temperature isn't known.
+#
+# Usage: temperature_bar <°C>
+temperature_bar() {
+    REPLY=""
+    [[ "$1" =~ ^-?[0-9]+$ ]] || return
+    local used=$(( ($1 * 10 + 40) / 80 ))
+    [ "$used" -lt 0 ] && used=0
+    [ "$used" -gt 10 ] && used=10
+    local colour="$dbcol_bwht"
+    [ "$1" -ge 70 ] && colour="$dbcol_bylw"
+    [ "$1" -ge 80 ] && colour="$dbcol_bred"
+    local bar="■■■■■■■■■■"
+    REPLY="${colour}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( 10 - used ))}${dbcol_rst}"
+}
+
 # Does a DISK / MEMORY / SWAP USAGE row have room for a usage bar (10 blocks + 2 spaces), with at least one space
 # before its right-hand column?
 #
@@ -6162,6 +6180,11 @@ usage_bar_fits "$mem_row_1_2" "$mem_row_3" "$mem_row_4" || usage_bars="NO"
 if [ "$swap_row_show" = "YES" ]; then
     usage_bar_fits "$swap_row_1_2" "$swap_row_3" "$swap_row_4" || usage_bars="NO"
 fi
+# The TEMPERATURE row gets a bar too on a Raspberry Pi (its slow-down point is known), if the other rows have theirs
+temperature_bar_show="NO"
+if [ "$usage_bars" = "YES" ] && [ "$temperature" != "" ] && [[ "$MODEL" == *"Raspberry Pi"* ]]; then
+    temperature_bar_show="YES"
+fi
 if [ "$usage_bars" = "YES" ]; then
     usage_bar "$DGB_DATA_DISKUSED_PERC_CLEAN"; [ -n "$REPLY" ] && disk_row_3="$REPLY  $disk_row_3"
     usage_bar "$RAM_USED_PERC";                [ -n "$REPLY" ] && mem_row_3="$REPLY  $mem_row_3"
@@ -6231,12 +6254,18 @@ fi
 
 if [ "$temperature" != "" ]; then
     col_1_2_text=" ║                ║    TEMPERATURE ║  "
-    col3_text="$TEMP_C °C     $TEMP_F °F"
+    # With a temperature bar in front, the warning has 12 characters less room
+    temp_bar_text=""; temp_bar_width=0
+    if [ "$temperature_bar_show" = "YES" ]; then
+        temperature_bar "$TEMP_C"
+        if [ -n "$REPLY" ]; then temp_bar_text="$REPLY  "; temp_bar_width=12; fi
+    fi
+    col3_text="${temp_bar_text}$TEMP_C °C     $TEMP_F °F"
     # On a Raspberry Pi, say if it is too hot and slowing itself down (now in red, earlier in yellow)
     if [ "$PI_HEAT" = "now" ]; then
-        col3_text="${dbcol_bred}$TEMP_C °C     $TEMP_F °F     $(pi_fit_col3 "$col_1_2_text" 21 "Too hot: slowing down" "Too hot!")${dbcol_rst}"
+        col3_text="${temp_bar_text}${dbcol_bred}$TEMP_C °C     $TEMP_F °F     $(pi_fit_col3 "$col_1_2_text" $(( 21 + temp_bar_width )) "Too hot: slowing down" "Too hot!")${dbcol_rst}"
     elif [ "$PI_HEAT" = "earlier" ]; then
-        col3_text="$TEMP_C °C     $TEMP_F °F     ${dbcol_bylw}$(pi_fit_col3 "$col_1_2_text" 21 "Got too hot earlier" "Too hot earlier")${dbcol_rst}"
+        col3_text="${temp_bar_text}$TEMP_C °C     $TEMP_F °F     ${dbcol_bylw}$(pi_fit_col3 "$col_1_2_text" $(( 21 + temp_bar_width )) "Got too hot earlier" "Too hot earlier")${dbcol_rst}"
     fi
     db_content_c1_c2_c3f "$col_1_2_text" "$col3_text"
     echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
