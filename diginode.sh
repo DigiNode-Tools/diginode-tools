@@ -2710,6 +2710,50 @@ get_dgb_mempool() {
 }
 
 
+# A rough estimate of how long a node's sync has left, in REPLY (e.g. "about 3 days left"; empty if not known yet).
+# Every minute it notes how far the sync has got, keeping the last 16 notes (about 15 minutes), and works out the time
+# left from the speed over that time - once there are at least 10 minutes of notes, and only while it is moving. The
+# notes start again when the stage changes (headers / blocks). Rounded, as the speed varies: days, hours or minutes.
+#
+# Usage: dgb_sync_eta <dgb|dgb2> <stage (e.g. headers or blocks)> <how far it has got> <where it finishes>
+#        (whole numbers, e.g. headers and the network's height, or the sync progress in millionths of a % and 100000000)
+dgb_sync_eta() {
+    local p=$1 stage=$2 now_val=$3 target=$4
+    local stage_var="${p}_eta_stage" times_var="${p}_eta_times" vals_var="${p}_eta_vals" at_var="${p}_eta_at"
+    REPLY=""
+    [[ "$now_val" =~ ^[0-9]+$ && "$target" =~ ^[0-9]+$ ]] || return 0
+    local now=${EPOCHSECONDS:-$(date +%s)}
+    if [ "${!stage_var}" != "$stage" ]; then
+        printf -v "$stage_var" '%s' "$stage"; printf -v "$times_var" '%s' ""; printf -v "$vals_var" '%s' ""; printf -v "$at_var" '%s' "0"
+    fi
+    # A note every minute (the latest 16 kept)
+    if [ $(( now - ${!at_var:-0} )) -ge 60 ]; then
+        printf -v "$at_var" '%s' "$now"
+        local -a t v
+        read -r -a t <<< "${!times_var} $now"
+        read -r -a v <<< "${!vals_var} $now_val"
+        [ "${#t[@]}" -gt 16 ] && { t=("${t[@]: -16}"); v=("${v[@]: -16}"); }
+        printf -v "$times_var" '%s' "${t[*]}"; printf -v "$vals_var" '%s' "${v[*]}"
+    fi
+    # Speed since the oldest note (at least 10 minutes ago)
+    local -a t0 v0
+    read -r -a t0 <<< "${!times_var}"; read -r -a v0 <<< "${!vals_var}"
+    [ "${#t0[@]}" -ge 2 ] || return 0
+    local secs=$(( now - t0[0] )) done_since=$(( now_val - v0[0] )) left=$(( target - now_val ))
+    [ "$secs" -ge 600 ] && [ "$done_since" -gt 0 ] && [ "$left" -gt 0 ] || return 0
+    local eta=$(( left * secs / done_since ))
+    local days=$(( (eta + 43200) / 86400 )) hours=$(( (eta + 1800) / 3600 )) minutes=$(( (eta + 30) / 60 ))
+    if [ "$days" -ge 2 ]; then REPLY="about $days days left"
+    elif [ "$hours" -ge 24 ]; then REPLY="about 1 day left"
+    elif [ "$hours" -ge 2 ]; then REPLY="about $hours hours left"
+    elif [ "$minutes" -ge 60 ]; then REPLY="about 1 hour left"
+    elif [ "$minutes" -ge 2 ]; then REPLY="about $minutes minutes left"
+    elif [ "$eta" -ge 30 ]; then REPLY="about a minute left"
+    else REPLY="less than a minute left"
+    fi
+}
+
+
 # Was the node started to reindex (-reindex or -reindex-chainstate on its command line)? REPLY = YES or NO. Reads the
 # node's process number from its .pid file and its command line from /proc - all within bash, no program started.
 #
@@ -3823,11 +3867,26 @@ if [ "$DGB_STATUS" = "running" ] && [ "$dgb_hold" != "YES" ]; then
        DGB_BLOCKSYNC_VALUE_QUERY=""
     fi
 
-    # Only update the variable, if a new value is found
+    # Only update the variable, if a new value is found (saved to diginode.settings once a minute, not every second -
+    # a sync takes days, and the saved value is only used when the Dashboard starts)
     if [ "$DGB_BLOCKSYNC_VALUE_QUERY" != "" ]; then
        DGB_BLOCKSYNC_VALUE=$DGB_BLOCKSYNC_VALUE_QUERY
-       sed -i -e "/^DGB_BLOCKSYNC_VALUE=/s|.*|DGB_BLOCKSYNC_VALUE=\"$DGB_BLOCKSYNC_VALUE\"|" $DGNT_SETTINGS_FILE
+       if [ $(( SECONDS - ${dgb_sync_saved:--100} )) -ge 60 ]; then
+           dgb_sync_saved=$SECONDS
+           sed -i -e "/^DGB_BLOCKSYNC_VALUE=/s|.*|DGB_BLOCKSYNC_VALUE=\"$DGB_BLOCKSYNC_VALUE\"|" $DGNT_SETTINGS_FILE
+       fi
     fi
+
+    # Time left (a rough estimate, for the SYNC HEADERS / SYNC BLOCKS row): headers while the headers are arriving,
+    # otherwise the sync progress (in millionths of a %)
+    if [[ "$DGB_NETWORK_HEIGHT" =~ ^[0-9]+$ ]] && [[ "$DGB_HEADERS" =~ ^[0-9]+$ ]] && [ "$DGB_REINDEXING" != "YES" ] && [ "$DGB_HEADERS" -lt $(( DGB_NETWORK_HEIGHT - 100 )) ]; then
+        dgb_sync_eta dgb headers "$DGB_HEADERS" "$DGB_NETWORK_HEIGHT"
+    elif [[ "$DGB_BLOCKSYNC_VALUE" =~ ^([0-9]+)\.([0-9]{8})$ ]]; then
+        dgb_sync_eta dgb blocks $(( BASH_REMATCH[1] * 100000000 + 10#${BASH_REMATCH[2]} )) 100000000
+    else
+        REPLY=""
+    fi
+    DGB_SYNC_ETA=$REPLY
 
     # Calculate blockchain sync percentage
     if [ "$DGB_BLOCKSYNC_VALUE" = "" ] || [ "$DGB_BLOCKSYNC_VALUE" = "0" ]; then
@@ -4018,11 +4077,26 @@ if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ] && [ "$dgb2_ho
        DGB2_BLOCKSYNC_VALUE_QUERY=""
     fi
 
-    # Only update the variable, if a new value is found
+    # Only update the variable, if a new value is found (saved to diginode.settings once a minute, not every second -
+    # a sync takes days, and the saved value is only used when the Dashboard starts)
     if [ "$DGB2_BLOCKSYNC_VALUE_QUERY" != "" ]; then
        DGB2_BLOCKSYNC_VALUE=$DGB2_BLOCKSYNC_VALUE_QUERY
-       sed -i -e "/^DGB2_BLOCKSYNC_VALUE=/s|.*|DGB2_BLOCKSYNC_VALUE=\"$DGB2_BLOCKSYNC_VALUE\"|" $DGNT_SETTINGS_FILE
+       if [ $(( SECONDS - ${dgb2_sync_saved:--100} )) -ge 60 ]; then
+           dgb2_sync_saved=$SECONDS
+           sed -i -e "/^DGB2_BLOCKSYNC_VALUE=/s|.*|DGB2_BLOCKSYNC_VALUE=\"$DGB2_BLOCKSYNC_VALUE\"|" $DGNT_SETTINGS_FILE
+       fi
     fi
+
+    # Time left (a rough estimate, for the SYNC HEADERS / SYNC BLOCKS row): headers while the headers are arriving,
+    # otherwise the sync progress (in millionths of a %)
+    if [[ "$DGB2_NETWORK_HEIGHT" =~ ^[0-9]+$ ]] && [[ "$DGB2_HEADERS" =~ ^[0-9]+$ ]] && [ "$DGB2_REINDEXING" != "YES" ] && [ "$DGB2_HEADERS" -lt $(( DGB2_NETWORK_HEIGHT - 100 )) ]; then
+        dgb_sync_eta dgb2 headers "$DGB2_HEADERS" "$DGB2_NETWORK_HEIGHT"
+    elif [[ "$DGB2_BLOCKSYNC_VALUE" =~ ^([0-9]+)\.([0-9]{8})$ ]]; then
+        dgb_sync_eta dgb2 blocks $(( BASH_REMATCH[1] * 100000000 + 10#${BASH_REMATCH[2]} )) 100000000
+    else
+        REPLY=""
+    fi
+    DGB2_SYNC_ETA=$REPLY
 
     # Calculate blockchain sync percentage
     if [ "$DGB2_BLOCKSYNC_VALUE" = "" ] || [ "$DGB2_BLOCKSYNC_VALUE" = "0" ]; then
@@ -5284,8 +5358,8 @@ temperature_bar() {
 
 # A row with a progress bar, for the node's progress rows (SYNC HEADERS, SYNC BLOCKS, WALLET RESCAN, BUILD INDEX):
 # the bar (rounded down, so it is never full early), the percentage, and some text on the right. The longest bar that
-# fits with the first right-hand text is used: 100 blocks (one per 1%), 50 (2%), 40 (2.5%), 25 (4%), 20 (5%) or 10
-# (10%). If even 10 won't fit, the shorter right-hand texts are tried (with 20 or 10 blocks), then no bar.
+# fits with the first right-hand text is used: 50 blocks (one per 2%), 40 (2.5%), 25 (4%), 20 (5%) or 10 (10%) - no
+# longer, so there is room for the counts and the time left. If even 10 won't fit, the shorter right-hand texts are tried (with 20 or 10 blocks), then no bar.
 #
 # Usage: dgnt_bar_row <label (up to 14 characters)> <progress in hundredths of a % (45.23% = 4523)> <fill colour>
 #                     <right-hand text> [shorter right-hand text...]
@@ -5300,7 +5374,7 @@ dgnt_bar_row() {
     local tries=() len right first=YES
     for right in "$@"; do
         if [ "$first" = "YES" ]; then
-            for len in 100 50 40 25 20 10; do tries+=("$len|$right"); done
+            for len in 50 40 25 20 10; do tries+=("$len|$right"); done
             first=NO
         else
             tries+=("20|$right" "10|$right")
@@ -5334,7 +5408,7 @@ dgnt_bar_row() {
 # Once synced, it is the BLOCK HEIGHT row again. Returns 1 (and shows nothing) if the node is synced.
 #
 # Usage: display_sync_progress_row <sync % (e.g. "45.23 ")> <sync progress ("synced" or not)> <block count> <size>
-#                                  <headers> <network height> <reindexing (YES/NO)>
+#                                  <headers> <network height> <reindexing (YES/NO)> <time left (e.g. "about 3 days left")>
 display_sync_progress_row() {
     [ "$2" = "synced" ] && return 1
     local perc=${1%% *}
@@ -5348,8 +5422,13 @@ display_sync_progress_row() {
     if [ "$7" != "YES" ] && [ "$network" -gt 0 ] && [ "$headers" -lt $(( network - 100 )) ]; then
         local headers_f network_f
         printf -v headers_f "%'d" "$headers"; printf -v network_f "%'d" "$network"
-        dgnt_bar_row "SYNC HEADERS" $(( headers * 10000 / network )) "\e[37m" \
-            "$headers_f of $network_f Headers" "$headers_f Headers"
+        if [ -n "$8" ]; then
+            dgnt_bar_row "SYNC HEADERS" $(( headers * 10000 / network )) "\e[37m" \
+                "$headers_f of $network_f Headers | $8" "$headers_f Headers | $8" "$headers_f of $network_f Headers" "$headers_f Headers"
+        else
+            dgnt_bar_row "SYNC HEADERS" $(( headers * 10000 / network )) "\e[37m" \
+                "$headers_f of $network_f Headers" "$headers_f Headers"
+        fi
         return 0
     fi
 
@@ -5358,8 +5437,13 @@ display_sync_progress_row() {
     [ "$frac" = "$perc" ] && frac=""
     frac="${frac}00"; frac=${frac:0:2}
     [ "$7" = "YES" ] && label="REINDEX"
-    dgnt_bar_row "$label" $(( whole * 100 + 10#$frac )) "$dbcol_bwht" \
-        "$3 Blocks | Size: ${4}b" "$3 Blocks"
+    if [ -n "$8" ]; then
+        dgnt_bar_row "$label" $(( whole * 100 + 10#$frac )) "$dbcol_bwht" \
+            "$3 Blocks | Size: ${4}b | $8" "$3 Blocks | $8" "$3 Blocks | Size: ${4}b" "$3 Blocks"
+    else
+        dgnt_bar_row "$label" $(( whole * 100 + 10#$frac )) "$dbcol_bwht" \
+            "$3 Blocks | Size: ${4}b" "$3 Blocks"
+    fi
     return 0
 }
 
@@ -5832,7 +5916,7 @@ if [ "$DGB_STATUS" = "running" ]; then # Only display if primary DigiByte Node i
     esac
 
     # While syncing, a SYNC HEADERS / SYNC BLOCKS row with a bar; once synced, BLOCK HEIGHT
-    if ! display_sync_progress_row "$DGB_BLOCKSYNC_PERC" "$DGB_BLOCKSYNC_PROGRESS" "$DGB_BLOCKCOUNT_FORMATTED" "$DGB_BLOCKCHAIN_SIZE" "$DGB_HEADERS" "$DGB_NETWORK_HEIGHT" "$DGB_REINDEXING"; then
+    if ! display_sync_progress_row "$DGB_BLOCKSYNC_PERC" "$DGB_BLOCKSYNC_PROGRESS" "$DGB_BLOCKCOUNT_FORMATTED" "$DGB_BLOCKCHAIN_SIZE" "$DGB_HEADERS" "$DGB_NETWORK_HEIGHT" "$DGB_REINDEXING" "$DGB_SYNC_ETA"; then
         if [ $term_width -gt 90 ]; then 
             printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight_long}s %33s %-3s\n" "$DGB_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB_BLOCKSYNC_PERC% | Size: ${DGB_BLOCKCHAIN_SIZE}b ]" " ║ "
         else
@@ -5966,7 +6050,7 @@ if [ "$DGB_DUAL_NODE" = "YES" ]; then
         DGB2_BLOCKCHAIN_SIZE=$DGB_DATA_DISKUSED_TEST_HR
 
         # While syncing, a SYNC HEADERS / SYNC BLOCKS row with a bar; once synced, BLOCK HEIGHT
-        if ! display_sync_progress_row "$DGB2_BLOCKSYNC_PERC" "$DGB2_BLOCKSYNC_PROGRESS" "$DGB2_BLOCKCOUNT_FORMATTED" "$DGB2_BLOCKCHAIN_SIZE" "$DGB2_HEADERS" "$DGB2_NETWORK_HEIGHT" "$DGB2_REINDEXING"; then
+        if ! display_sync_progress_row "$DGB2_BLOCKSYNC_PERC" "$DGB2_BLOCKSYNC_PROGRESS" "$DGB2_BLOCKCOUNT_FORMATTED" "$DGB2_BLOCKCHAIN_SIZE" "$DGB2_HEADERS" "$DGB2_NETWORK_HEIGHT" "$DGB2_REINDEXING" "$DGB2_SYNC_ETA"; then
             if [ $term_width -gt 90 ]; then 
                 printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight_long}s %33s %-3s\n" "$DGB2_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB2_BLOCKSYNC_PERC% | Size: ${DGB2_BLOCKCHAIN_SIZE}b ]" " ║ "
             else
