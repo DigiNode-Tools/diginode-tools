@@ -5230,16 +5230,35 @@ center_quit_line() {
 
 
 
+# Is there a WALLET BALANCE row to show or hide with W? (only while a synced node's wallet holds DGB)
+wallet_row_available="NO"
+if [ "$SM_DISPLAY_BALANCE" = "YES" ]; then
+    if { [ "$DGB_BLOCKSYNC_PERC" = "100 " ] && [ "$DGB_WALLET_BALANCE" != "" ]; } || \
+       { [ "$DGB_DUAL_NODE" = "YES" ] && [ "$DGB2_BLOCKSYNC_PERC" = "100 " ] && [ "$DGB2_WALLET_BALANCE" != "" ]; }; then
+        wallet_row_available="YES"
+    fi
+fi
+# The footer only mentions W while there is a row to hide, so rebuild it when that changes
+if [ "$wallet_row_available" != "$wallet_row_available_shown" ]; then
+    wallet_row_available_shown=$wallet_row_available
+    generate_quit_message="yes"
+    generate_quit_message_with_porttest="yes"
+fi
+quit_message_wallet=""
+if [ "$wallet_row_available" = "YES" ]; then
+    quit_message_wallet=" ${dbcol_bld}W${dbcol_rst} to show/hide wallet balance."
+fi
+
 # generate quit message
 if [ "$generate_quit_message" = "yes" ]; then
-    quit_message_text="${dbcol_bld}Ctrl-C${dbcol_rst} or ${dbcol_bld}Q${dbcol_rst} to quit. ${dbcol_bld}N${dbcol_rst} to show/hide Network."
+    quit_message_text="${dbcol_bld}Ctrl-C${dbcol_rst} or ${dbcol_bld}Q${dbcol_rst} to quit. ${dbcol_bld}N${dbcol_rst} to show/hide Network.${quit_message_wallet}"
     quit_message=$(center_quit_message "$quit_message_text")
     generate_quit_message="no"
 fi
 
 # generate quit message with port test
 if [ "$generate_quit_message_with_porttest" = "yes" ]; then
-    quit_message_text="${dbcol_bld}Ctrl-C${dbcol_rst} or ${dbcol_bld}Q${dbcol_rst} to quit. ${dbcol_bld}P${dbcol_rst} to test open ports. ${dbcol_bld}N${dbcol_rst} to show/hide Network."
+    quit_message_text="${dbcol_bld}Ctrl-C${dbcol_rst} or ${dbcol_bld}Q${dbcol_rst} to quit. ${dbcol_bld}P${dbcol_rst} to test open ports. ${dbcol_bld}N${dbcol_rst} to show/hide Network.${quit_message_wallet}"
     quit_messsage_with_port_test=$(center_quit_message "$quit_message_text")
     generate_quit_message_with_porttest="no"
 fi
@@ -5403,7 +5422,8 @@ if [ "$DGB_STATUS" = "running" ]; then # Only display if primary DigiByte Node i
 
 
     # Only display the DigiByte wallet balance if the user (a) wants it displayed AND (b) the blockchain has finished syncing AND (c) the wallet actually contains any DGB
-    if [ "$SM_DISPLAY_BALANCE" = "YES" ] && [ "$DGB_BLOCKSYNC_PERC" = "100 " ] && [ "$DGB_WALLET_BALANCE" != "" ]; then 
+    # AND (d) it hasn't been hidden with W
+    if [ "$SM_DISPLAY_BALANCE" = "YES" ] && [ "$DGB_BLOCKSYNC_PERC" = "100 " ] && [ "$DGB_WALLET_BALANCE" != "" ] && [ "$SM_HIDE_BALANCE" != "YES" ]; then 
         echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
 
         if [ "$DGB_NETWORK_CURRENT" = "TESTNET" ] || [ "$DGB_NETWORK_CURRENT" = "REGTEST" ]; then 
@@ -5527,7 +5547,8 @@ if [ "$DGB_DUAL_NODE" = "YES" ]; then
         fi 
 
         # Only display the DigiByte wallet balance if the user (a) wants it displayed AND (b) the blockchain has finished syncing AND (c) the wallet actually contains any DGB
-        if [ "$SM_DISPLAY_BALANCE" = "YES" ] && [ "$DGB2_BLOCKSYNC_PERC" = "100 " ] && [ "$DGB2_WALLET_BALANCE" != "" ]; then 
+        # AND (d) it hasn't been hidden with W
+        if [ "$SM_DISPLAY_BALANCE" = "YES" ] && [ "$DGB2_BLOCKSYNC_PERC" = "100 " ] && [ "$DGB2_WALLET_BALANCE" != "" ] && [ "$SM_HIDE_BALANCE" != "YES" ]; then 
             echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
             printf " ║                ║ WALLET BALANCE ║  " && printf "%-${col_width_dgb_wallet_balance}s %-3s\n" "$DGB2_WALLET_BALANCE DGBT" " ║ "
         fi
@@ -6233,6 +6254,16 @@ read -t 0.1 -s -n 1 input
             SM_HIDE_NETWORK="NO"
         else
             SM_HIDE_NETWORK="YES"
+        fi
+        input=""
+    fi
+
+    # W: show or hide the WALLET BALANCE row(s), e.g. before taking a screenshot to share (only while there is one)
+    if { [ "$input" = "w" ] || [ "$input" = "W" ]; } && [ "$wallet_row_available" = "YES" ]; then
+        if [ "$SM_HIDE_BALANCE" = "YES" ]; then
+            SM_HIDE_BALANCE="NO"
+        else
+            SM_HIDE_BALANCE="YES"
         fi
         input=""
     fi
