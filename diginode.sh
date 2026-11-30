@@ -2597,6 +2597,62 @@ get_dgb_peer_counts() {
 }
 
 
+# A node's uptime and when it started: sets <prefix>_uptime (e.g. "8 days 18 hours 04 minutes 59 seconds"),
+# <prefix>_uptime_seconds, <prefix>_online_since and <prefix>_start_time.
+#
+# DigiByte Core counts its uptime in whole seconds from the moment it started, so its count ticks over at a different
+# point in each second from the Dashboard's clock - asking it every second could now and then show the same number twice
+# and then jump by two. Instead, the node is asked when it started (every 10 seconds, to notice a restart; a change of
+# 2 seconds or less is ignored, as its answer is rounded), and the uptime is worked out from the time on the Dashboard's
+# clock in this frame, so the two always tick together.
+#
+# Usage: get_dgb_node_uptime <dgb|dgb2> [-testnet]
+get_dgb_node_uptime() {
+    local prefix=$1; shift
+    local start_var="${prefix}_start_time" checked_var="${prefix}_start_checked"
+    local start=${!start_var} up new secs
+    if [ -z "$start" ] || [ $(( TIME_NOW_UNIX - ${!checked_var:-0} )) -ge 10 ]; then
+        up=$(dgb_cli "$@" uptime 2>/dev/null)
+        if [[ $up =~ ^[0-9]+$ ]]; then
+            new=$(( TIME_NOW_UNIX - up ))
+            if [ -z "$start" ] || [ $(( new - start )) -gt 2 ] || [ $(( start - new )) -gt 2 ]; then
+                start=$new
+            fi
+            printf -v "$checked_var" '%s' "$TIME_NOW_UNIX"
+        fi
+    fi
+    printf -v "$start_var" '%s' "$start"
+    if [ -z "$start" ]; then
+        printf -v "${prefix}_uptime" '%s' ""
+        printf -v "${prefix}_uptime_seconds" '%s' ""
+        printf -v "${prefix}_online_since" '%s' ""
+        return
+    fi
+    secs=$(( ${dash_shown_at:-$TIME_NOW_UNIX} - start ))
+    [ "$secs" -lt 0 ] && secs=0
+    printf -v "${prefix}_uptime_seconds" '%s' "$secs"
+    printf -v "${prefix}_uptime" '%d days %02d hours %02d minutes %02d seconds' \
+        $(( secs / 86400 )) $(( secs % 86400 / 3600 )) $(( secs % 3600 / 60 )) $(( secs % 60 ))
+    if [ -n "$EPOCHSECONDS" ]; then
+        TZ=UTC printf -v "${prefix}_online_since" '%(%H:%M %d %b %Y %Z)T' "$start"
+    else
+        printf -v "${prefix}_online_since" '%s' "$(date -ud "@$start" +"%H:%M %d %b %Y %Z")"
+    fi
+}
+
+
+# Get a node's onion (Tor) address into REPLY, without jq: the first .onion address in getnetworkinfo's localaddresses
+# (empty if it has none, or the node doesn't answer).
+#
+# Usage: get_dgb_onion_address [-testnet]
+get_dgb_onion_address() {
+    local info re='"address":[[:space:]]*"([a-z2-7]+\.onion)"'
+    info=$(dgb_cli "$@" getnetworkinfo 2>/dev/null)
+    REPLY=""
+    if [[ $info =~ $re ]]; then REPLY=${BASH_REMATCH[1]}; fi
+}
+
+
 # Get a node's mempool, without jq: sets DGB_MEMPOOL_Q_LOADED, _TXES, _BYTES and _TOTALFEE (the fee without trailing
 # zeros, e.g. 0.0012, or 0 - as the Dashboard showed it before).
 #
@@ -2681,9 +2737,12 @@ check_digibyte_update() {
 # Function to gather CPU stats in the background
 get_cpu_stats() {
     while true; do
-        stats=$(mpstat -P ALL 1 1 | awk '/Average:/ && $2 ~ /[0-9]/ {print $2, 100-$NF}')
+        # One awk works out every core's usage (rounded to a whole %); the rest is done in bash, so no programs are
+        # started for each core
+        stats=$(mpstat -P ALL 1 1 | awk '/Average:/ && $2 ~ /[0-9]/ {printf "%s %.0f\n", $2, 100-$NF}')
 
-        num_cores=$(echo "$stats" | wc -l)
+        num_cores=0
+        while IFS= read -r line; do [ -n "$line" ] && num_cores=$((num_cores + 1)); done <<< "$stats"
         split_point=$(( (num_cores + 1) / 2 ))
 
         cpu_usage_1=""
@@ -2691,12 +2750,11 @@ get_cpu_stats() {
         total_usage=0
         counter=1
 
-        while IFS= read -r line; do
-            core=$(echo "$line" | awk '{print $1}')
-            usage=$(echo "$line" | awk '{printf "%.0f", $2}')
+        while read -r core usage; do
+            [ -z "$core" ] && continue
             usage_length=${#usage}
-            
-            total_usage=$(echo "$total_usage + $usage" | bc)
+
+            total_usage=$((total_usage + usage))
 
             if [ "$counter" -le "$split_point" ]; then
                 if [ "$usage_length" -lt 2 ]; then  # Under 10%
@@ -2719,7 +2777,8 @@ get_cpu_stats() {
             counter=$((counter + 1))
         done <<< "$stats"
 
-        average_usage=$(echo "scale=0; $total_usage / $num_cores" | bc)
+        average_usage=0
+        [ "$num_cores" -gt 0 ] && average_usage=$((total_usage / num_cores))
 
         echo "$cpu_usage_1" > "$cpu1_file"
         echo "$cpu_usage_2" > "$cpu2_file"
@@ -3466,8 +3525,20 @@ get_dgnt_local_version() {
 
 status_loop() {
 
+# If the SSH connection drops (hang-up) or the Dashboard is told to stop, exit properly - quit_message (the EXIT trap)
+# then stops the CPU usage job and tidies up - rather than carrying on with no terminal.
+trap 'exit 129' HUP
+trap 'exit 143' TERM
+
 while :
 do
+
+# The terminal has gone (e.g. the SSH connection dropped without a hang-up reaching us): stop, rather than keep running
+# in the background with nobody watching. (Opening /dev/tty fails once the terminal has gone; no program is started.)
+if ! { true > /dev/tty; } 2>/dev/null; then
+    exit 129
+fi
+
 
 # Optional loop counter - useful for debugging
 # echo "Loop Count: $loopcounter"
@@ -3498,9 +3569,27 @@ fi
 #    UPDATE EVERY 1 SECOND - HARDWARE
 # ------------------------------------------------------------------------------
 
-# Update timenow variable with current time
-TIME_NOW=$(date -u +"%A, %d %B %Y %H:%M:%S %Z")
-TIME_NOW_UNIX=$(date +%s)
+# Update timenow variable with current time. Each frame is shown at the start of the second its clock shows (see the
+# wait at the end of the loop): normally the second after the last frame shown, so no second is ever skipped. Straight
+# after a key press, the frame is shown at once with the current second. If the Dashboard has fallen behind (e.g. a
+# refresh took over a second), it catches up with the current second. (bash 5 and later work this out themselves;
+# older bash uses date and shows each frame straight away.)
+dash_shown_at=""
+if [ -n "$EPOCHSECONDS" ]; then
+    TIME_NOW_UNIX=$EPOCHSECONDS
+    if [ "$dash_show_now" = "YES" ] || [ -z "$dash_last_shown" ]; then
+        dash_shown_at=$TIME_NOW_UNIX
+        [ -n "$dash_last_shown" ] && [ "$dash_last_shown" -gt "$dash_shown_at" ] && dash_shown_at=$dash_last_shown
+    else
+        dash_shown_at=$(( dash_last_shown + 1 ))
+        [ "$dash_shown_at" -lt "$TIME_NOW_UNIX" ] && dash_shown_at=$TIME_NOW_UNIX
+        [ "$dash_shown_at" -gt $(( TIME_NOW_UNIX + 1 )) ] && dash_shown_at=$(( TIME_NOW_UNIX + 1 ))
+    fi
+    TZ=UTC printf -v TIME_NOW '%(%A, %d %B %Y %H:%M:%S %Z)T' "$dash_shown_at"
+else
+    TIME_NOW=$(date -u +"%A, %d %B %Y %H:%M:%S %Z")
+    TIME_NOW_UNIX=$(date +%s)
+fi
 loopcounter=$((loopcounter+1))
 
 # Get current memory usage
@@ -3690,14 +3779,8 @@ if [ "$DGB_STATUS" = "running" ]; then
     fi
   fi
 
-  # Get primary DigiByted Node Uptime
-  dgb_uptime_seconds=$(dgb_cli uptime 2>/dev/null)
-  dgb_uptime=$(eval "echo $(date -ud "@$dgb_uptime_seconds" +'$((%s/3600/24)) days %H hours %M minutes %S seconds')")
-
-  # Calculate when it was first online
-  current_time=$(date -u +"%s")
-  dgb_start_time=$((current_time - dgb_uptime_seconds))
-  dgb_online_since=$(date -ud "@$dgb_start_time" +"%H:%M %d %b %Y %Z")
+  # Get primary DigiByted Node Uptime (and when it was first online)
+  get_dgb_node_uptime dgb
 
   # Show port warning if connections are less than or equal to 7
   # (one getnetworkinfo call gives the total and the in/out counts)
@@ -3854,14 +3937,8 @@ if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
         fi
       fi
 
-  # Get secondary DigiByted Node Uptime
-  dgb2_uptime_seconds=$(dgb_cli -testnet uptime 2>/dev/null)
-  dgb2_uptime=$(eval "echo $(date -ud "@$dgb2_uptime_seconds" +'$((%s/3600/24)) days %H hours %M minutes %S seconds')")
-
-  # Calculate when it was first online
-  current_time=$(date -u +"%s")
-  dgb2_start_time=$((current_time - dgb2_uptime_seconds))
-  dgb2_online_since=$(date -ud "@$dgb2_start_time" +"%H:%M %d %b %Y %Z")
+  # Get secondary DigiByted Node Uptime (and when it was first online)
+  get_dgb_node_uptime dgb2 -testnet
 
 # Show port warning if connections are less than or equal to 7
   # (one getnetworkinfo call gives the total and the in/out counts)
@@ -3882,6 +3959,10 @@ if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
   fi
 
 fi
+
+# A node that isn't running: forget when it started, so its uptime starts again from its next start
+[ "$DGB_STATUS" != "running" ] && dgb_start_time=""
+[ "$DGB2_STATUS" != "running" ] && dgb2_start_time=""
 
 # ------------------------------------------------------------------------------
 #    Run once every 10 seconds
@@ -4226,8 +4307,14 @@ if [ $TIME_DIF_10SEC -ge 10 ]; then
 
     fi
 
-    # Lookup disk usage, and store in diginode.settings if present
-    update_disk_usage
+    # Lookup disk usage, and store in diginode.settings if present. The free space is checked every 10 seconds (it
+    # matters while the blockchain is syncing); the blockchain folder sizes (du, slow) once a minute.
+    if [ $(( TIME_NOW_UNIX - ${disk_usage_full_at:-0} )) -ge 60 ]; then
+        disk_usage_full_at=$TIME_NOW_UNIX
+        update_disk_usage
+    else
+        update_disk_usage quick
+    fi
 
     # Query the DigiAsset Node console
     update_dga_console
@@ -4238,11 +4325,10 @@ if [ $TIME_DIF_10SEC -ge 10 ]; then
     fi
     if [ "$DGB_STATUS" = "running" ]; then
 
-        DGB_ONION_QUERY=$(dgb_cli getnetworkinfo 2>/dev/null | jq -r 'if any(.localaddresses[]; .address | endswith(".onion")) then "yes\(.localaddresses[] | select(.address | endswith(".onion")) | .address)" else "no" end')
-
-        if [[ $DGB_ONION_QUERY == yes* ]]; then
+        get_dgb_onion_address
+        if [ -n "$REPLY" ]; then
             DGB_TOR="on"
-            DGB_ONION_ADDRESS=$(echo $DGB_ONION_QUERY | cut -c 4-)
+            DGB_ONION_ADDRESS=$REPLY
         else
             DGB_TOR="off"
             DGB_ONION_ADDRESS=""
@@ -4252,11 +4338,10 @@ if [ $TIME_DIF_10SEC -ge 10 ]; then
     fi
     if [ "$DGB2_STATUS" = "running" ]; then
         
-        DGB2_ONION_QUERY=$(dgb_cli -testnet getnetworkinfo 2>/dev/null | jq -r 'if any(.localaddresses[]; .address | endswith(".onion")) then "yes\(.localaddresses[] | select(.address | endswith(".onion")) | .address)" else "no" end')
-
-        if [[ $DGB2_ONION_QUERY == yes* ]]; then
+        get_dgb_onion_address -testnet
+        if [ -n "$REPLY" ]; then
             DGB2_TOR="on"
-            DGB2_ONION_ADDRESS=$(echo $DGB2_ONION_QUERY | cut -c 4-)
+            DGB2_ONION_ADDRESS=$REPLY
         else
             DGB2_TOR="off"
             DGB2_ONION_ADDRESS=""
@@ -4994,6 +5079,20 @@ pi_fit_col3() {
     fi
 }
 
+# How many characters a piece of Dashboard text takes up on screen, in REPLY: its length once escapes like \e[91m are
+# turned into colours, and the colour codes left out. Done in bash itself - the Dashboard draws every row every second,
+# and starting echo and sed for each column made each refresh about 0.4 seconds slower on a Raspberry Pi.
+#
+# Usage: dgnt_visible_length "<text>"
+dgnt_visible_length() {
+    local text
+    printf -v text '%b' "$1"
+    while [[ $text =~ ^(.*)$'\e'\[[0-9\;]*m(.*)$ ]]; do
+        text="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+    done
+    REPLY=${#text}
+}
+
 db_content_c1_c2_c3f() {
     local combined_col1_2_text="$1"
     local col3_text="$2"
@@ -5004,17 +5103,18 @@ db_content_c1_c2_c3f() {
     # Calculate width available for column three content
     col3_width=$(( term_width - combined_col1_2_width - right_border_width ))  # Width of column 3 fill area
 
-    # Strip ANSI color codes for calculation purposes
-    local stripped_col3_text=$(echo -e "$col3_text" | sed 's/\x1b\[[0-9;]*m//g')
-    local col3_text_length=${#stripped_col3_text}
+    # Length on screen, without the colour codes
+    dgnt_visible_length "$col3_text"
+    local col3_text_length=$REPLY
 
     local col3_padding=$(( col3_width - col3_text_length ))
 
-    # Constructing the row based on the described format
-    local full_row
-    full_row=$(printf "%-${combined_col1_2_width}s" "${combined_col1_2_text}")  # Combined Column 1 and 2 with added space (left-aligned)
-    full_row+=$(printf "%b%-${col3_padding}s" "$col3_text")  # Column 3 content (left-aligned) with spacer
-    full_row+=$(printf "$right_border")  # The right edge border with spaces
+    # Constructing the row based on the described format (printf -v: no subshells)
+    local full_row part
+    printf -v full_row "%-${combined_col1_2_width}s" "${combined_col1_2_text}"  # Combined Column 1 and 2 with added space (left-aligned)
+    printf -v part "%b%-${col3_padding}s" "$col3_text"  # Column 3 content (left-aligned) with spacer
+    full_row+=$part
+    full_row+=$right_border  # The right edge border with spaces
 
     # Print the row without it wrapping to the next line
     printf "%s\n" "$full_row"
@@ -5030,22 +5130,23 @@ db_content_c1_c2_c3f_c4() {
     # Calculate width for first two columns combined
     combined_col1_2_width=${#combined_col1_2_text} 
 
-    # Strip ANSI color codes for calculation purposes
-    local stripped_col3_text=$(echo -e "$col3_text" | sed 's/\x1b\[[0-9;]*m//g')
-    local col3_text_length=${#stripped_col3_text}
-
-    local stripped_col4_text=$(echo -e "$col4_text" | sed 's/\x1b\[[0-9;]*m//g')
-    local col4_text_length=${#stripped_col4_text}
+    # Lengths on screen, without the colour codes
+    dgnt_visible_length "$col3_text"
+    local col3_text_length=$REPLY
+    dgnt_visible_length "$col4_text"
+    local col4_text_length=$REPLY
 
     # Calculate width available for column three and four content
     local col3_4_width=$(( term_width - combined_col1_2_width - right_border_width - col4_text_length))
     local col3_padding=$(( col3_4_width - col3_text_length ))
 
-    # Constructing the row based on the described format
-    local full_row
-    full_row=$(printf "%-${combined_col1_2_width}s" "${combined_col1_2_text}")  # Combined Column 1 and 2 with added space (left-aligned)
-    full_row+=$(printf "%b%-${col3_padding}s" "$col3_text")  # Column 3 content (left-aligned) with spacer
-    full_row+=$(printf "%b%s" "$col4_text" "$right_border")  # Column 4 and The right edge border with spaces
+    # Constructing the row based on the described format (printf -v: no subshells)
+    local full_row part
+    printf -v full_row "%-${combined_col1_2_width}s" "${combined_col1_2_text}"  # Combined Column 1 and 2 with added space (left-aligned)
+    printf -v part "%b%-${col3_padding}s" "$col3_text"  # Column 3 content (left-aligned) with spacer
+    full_row+=$part
+    printf -v part "%b%s" "$col4_text" "$right_border"  # Column 4 and The right edge border with spaces
+    full_row+=$part
 
     # Print the row without it wrapping to the next line
     printf "%s\n" "$full_row"
@@ -5197,8 +5298,8 @@ center_quit_message() {
 
     for sentence in "${sentences[@]}"; do
         # Strip ANSI color codes for calculation purposes
-        stripped=$(echo -e "$sentence" | sed 's/\x1b\[[0-9;]*m//g')
-        sentence_len=${#stripped}
+        dgnt_visible_length "$sentence"
+        sentence_len=$REPLY
         if [ -n "$line" ] && [ $((line_len + 1 + sentence_len)) -gt "$term_width" ]; then
             output+="$(center_quit_line "$line" "$line_len")"$'\n'
             line=""
@@ -5230,6 +5331,28 @@ center_quit_line() {
 
 
 
+# P (port test) is offered whenever a node is running and the external IP address is known: "test open ports" while a
+# test is still due, "test ports again" once every test has passed (pressing it then tests every running node again).
+port_test_offer="NO"
+port_test_due="NO"
+if [ "$IP4_EXTERNAL" != "OFFLINE" ] && [ "$IP4_EXTERNAL" != "" ]; then
+    if [ "$DGB_STATUS" = "running" ] || { [ "$DGB_DUAL_NODE" = "YES" ] && [ "$DGB2_STATUS" = "running" ]; }; then
+        port_test_offer="YES"
+    fi
+    if { [ "$IPFS_PORT_TEST_ENABLED" = "YES" ] && [ "$DGA_CONSOLE_QUERY" != "" ] && [ "$IPFS_PORT_NUMBER" != "" ]; } || \
+       { [ "$DGB_MAINNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "MAINNET" ]; } || \
+       { [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "TESTNET" ]; } || \
+       { [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB2_STATUS" = "running" ]; }; then
+        port_test_offer="YES"
+        port_test_due="YES"
+    fi
+fi
+# The footer's P wording depends on whether a test is due, so rebuild it when that changes
+if [ "$port_test_due" != "$port_test_due_shown" ]; then
+    port_test_due_shown=$port_test_due
+    generate_quit_message_with_porttest="yes"
+fi
+
 # Is there a WALLET BALANCE row to show or hide with W? (only while a synced node's wallet holds DGB)
 wallet_row_available="NO"
 if [ "$SM_DISPLAY_BALANCE" = "YES" ]; then
@@ -5246,19 +5369,23 @@ if [ "$wallet_row_available" != "$wallet_row_available_shown" ]; then
 fi
 quit_message_wallet=""
 if [ "$wallet_row_available" = "YES" ]; then
-    quit_message_wallet=" ${dbcol_bld}W${dbcol_rst} to show/hide wallet balance."
+    if [ "$SM_HIDE_BALANCE" = "YES" ]; then
+        quit_message_wallet=" ${dbcol_bld}W${dbcol_rst} to show wallet balance."
+    else
+        quit_message_wallet=" ${dbcol_bld}W${dbcol_rst} to hide wallet balance."
+    fi
 fi
 
 # generate quit message
 if [ "$generate_quit_message" = "yes" ]; then
-    quit_message_text="${dbcol_bld}Ctrl-C${dbcol_rst} or ${dbcol_bld}Q${dbcol_rst} to quit. ${dbcol_bld}N${dbcol_rst} to show/hide Network.${quit_message_wallet}"
+    quit_message_text="${dbcol_bld}Ctrl-C${dbcol_rst} or ${dbcol_bld}Q${dbcol_rst} to quit. ${dbcol_bld}N${dbcol_rst} to $( [ "$SM_HIDE_NETWORK" = "YES" ] && echo "show" || echo "hide" ) Network.${quit_message_wallet}"
     quit_message=$(center_quit_message "$quit_message_text")
     generate_quit_message="no"
 fi
 
 # generate quit message with port test
 if [ "$generate_quit_message_with_porttest" = "yes" ]; then
-    quit_message_text="${dbcol_bld}Ctrl-C${dbcol_rst} or ${dbcol_bld}Q${dbcol_rst} to quit. ${dbcol_bld}P${dbcol_rst} to test open ports. ${dbcol_bld}N${dbcol_rst} to show/hide Network.${quit_message_wallet}"
+    quit_message_text="${dbcol_bld}Ctrl-C${dbcol_rst} or ${dbcol_bld}Q${dbcol_rst} to quit. ${dbcol_bld}P${dbcol_rst} to $( [ "$port_test_due" = "YES" ] && echo "test open ports" || echo "test ports again" ). ${dbcol_bld}N${dbcol_rst} to $( [ "$SM_HIDE_NETWORK" = "YES" ] && echo "show" || echo "hide" ) Network.${quit_message_wallet}"
     quit_messsage_with_port_test=$(center_quit_message "$quit_message_text")
     generate_quit_message_with_porttest="no"
 fi
@@ -6114,13 +6241,7 @@ printf "%${term_width}s\n"
 
 # STATUS MONITOR DASHBOARD - QUIT MESSAGE
 
-if [ "$IPFS_PORT_TEST_ENABLED" = "YES" ] && [ "$DGA_CONSOLE_QUERY" != "" ] && [ "$IPFS_PORT_NUMBER" != "" ] && [ "$IP4_EXTERNAL" != "OFFLINE" ] && [ "$IP4_EXTERNAL" != "" ]; then
-    echo "$quit_messsage_with_port_test"
-elif [ "$DGB_MAINNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "MAINNET" ]; then
-    echo "$quit_messsage_with_port_test"
-elif [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "TESTNET" ]; then
-    echo "$quit_messsage_with_port_test"
-elif [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
+if [ "$port_test_offer" = "YES" ]; then
     echo "$quit_messsage_with_port_test"
 else
     echo "$quit_message"
@@ -6236,17 +6357,55 @@ if [ "$STARTUP_LOOP" = true ]; then
 
 fi
 
-# end output double buffer
-if [ "$terminal_resized" = "no" ]; then
+# Wait until the next whole second before showing the frame, listening for a key press meanwhile, so every frame
+# appears exactly a second after the last one - however much work this refresh had to do (every 10 seconds and every
+# minute there is more). A key press stops the wait: this frame is shown at once, and so is the next one, which
+# shows what the key changed. If this refresh took a second or more, the frame is shown straight away.
+# (Without EPOCHREALTIME, i.e. bash older than 5, the frame is shown at once and it waits 0.1 seconds as before.)
+input=""
+if [ "$STARTUP_LOOP" != true ] && [ "$dash_show_now" != "YES" ] && [ -n "$dash_shown_at" ] && [ -n "$EPOCHREALTIME" ]; then
+    # Wait until the second the clock in this frame shows (dash_shown_at, worked out at the start of the loop)
+    loop_now_us=${EPOCHREALTIME//[.,]/}
+    loop_wait_us=$(( dash_shown_at * 1000000 - loop_now_us ))
+    if [ "$loop_wait_us" -gt 0 ]; then
+        if [ "$loop_wait_us" -ge 1000000 ]; then
+            loop_wait="1"
+        else
+            printf -v loop_wait '0.%06d' "$loop_wait_us"
+        fi
+        read -t "$loop_wait" -s -n 1 input
+    fi
+fi
+dash_show_now="NO"
+
+# end output double buffer (if a key was pressed during the wait, this frame is skipped: the next one, shown straight
+# away, shows what the key changed)
+if [ "$terminal_resized" = "no" ] && [ -z "$input" ]; then
     change_tip="yes"
-    echo "$output"
+    # Synchronized output: the terminal holds the frame until it has all of it, then shows it at once, so it is never
+    # seen half drawn (iTerm2, Windows Terminal, kitty, Ghostty, WezTerm, Alacritty...). Terminals without it ignore
+    # the two codes. Sent as one write with the frame.
+    printf '\e[?2026h%s\n\e[?2026l' "$output"
+    dash_last_shown=$dash_shown_at
 fi
 
 # Display the quit message on exit
 trap quit_message EXIT
 
-# sleep 1
-read -t 0.1 -s -n 1 input
+# Check for a key press, if there wasn't one during the wait
+if [ -z "$input" ]; then
+    if [ -n "$EPOCHREALTIME" ]; then
+        read -t 0.01 -s -n 1 input
+    else
+        read -t 0.1 -s -n 1 input
+    fi
+fi
+
+# A key was pressed: show the next frame straight away, so the change shows at once (and the clock carries on from
+# the frame on screen)
+if [ -n "$input" ]; then
+    dash_show_now="YES"
+fi
 
     # N: show or hide the network section (IP and onion addresses), e.g. before taking a screenshot to share
     if [ "$input" = "n" ] || [ "$input" = "N" ]; then
@@ -6255,6 +6414,9 @@ read -t 0.1 -s -n 1 input
         else
             SM_HIDE_NETWORK="YES"
         fi
+        # The footer says "show" or "hide", so rebuild it
+        generate_quit_message="yes"
+        generate_quit_message_with_porttest="yes"
         input=""
     fi
 
@@ -6265,123 +6427,33 @@ read -t 0.1 -s -n 1 input
         else
             SM_HIDE_BALANCE="YES"
         fi
+        # The footer says "show" or "hide", so rebuild it
+        generate_quit_message="yes"
+        generate_quit_message_with_porttest="yes"
         input=""
     fi
 
-    if [ "$IPFS_PORT_TEST_ENABLED" = "YES" ] && [ "$DGA_CONSOLE_QUERY" != "" ] && [ "$IPFS_PORT_NUMBER" != "" ] && [ "$IP4_EXTERNAL" != "OFFLINE" ] && [ "$IP4_EXTERNAL" != "" ]; then
-
-        case "$input" in
-            "P")
+    case "$input" in
+        "P"|"p")
+            if [ "$port_test_offer" = "YES" ]; then
+                # Every test has already passed: test every running node again (the port test skips a port that has
+                # passed, so mark them as due)
+                if [ "$port_test_due" != "YES" ]; then
+                    if [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "MAINNET" ]; then DGB_MAINNET_PORT_TEST_ENABLED="YES"; fi
+                    if [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "TESTNET" ]; then DGB_TESTNET_PORT_TEST_ENABLED="YES"; fi
+                    if [ "$DGB_DUAL_NODE" = "YES" ] && [ "$DGB2_STATUS" = "running" ]; then DGB_TESTNET_PORT_TEST_ENABLED="YES"; fi
+                fi
                 echo "Running Port test..."
                 loopcounter=0
                 auto_quit_counter=$(date +%s)
                 port_test
-                ;;
-            "p")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "Q")
-                echo "Exiting..."
-                exit
-                ;;
-            "q")
-                echo "Exiting..."
-                exit
-                ;;
-        esac
-
-    elif [ "$DGB_MAINNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "MAINNET" ] && [ "$IP4_EXTERNAL" != "OFFLINE" ] && [ "$IP4_EXTERNAL" != "" ]; then
-
-        case "$input" in
-            "P")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "p")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "Q")
-                echo "Exiting..."
-                exit
-                ;;
-            "q")
-                echo "Exiting..."
-                exit
-                ;;
-        esac
-
-    elif [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "TESTNET" ] && [ "$IP4_EXTERNAL" != "OFFLINE" ] && [ "$IP4_EXTERNAL" != "" ]; then
-
-        case "$input" in
-            "P")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "p")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "Q")
-                echo "Exiting..."
-                exit
-                ;;
-            "q")
-                echo "Exiting..."
-                exit
-                ;;
-        esac
-
-    elif [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB2_STATUS" = "running" ] && [ "$IP4_EXTERNAL" != "OFFLINE" ] && [ "$IP4_EXTERNAL" != "" ]; then
-
-        case "$input" in
-            "P")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "p")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "Q")
-                echo "Exiting..."
-                exit
-                ;;
-            "q")
-                echo "Exiting..."
-                exit
-                ;;
-        esac
-
-    else
-
-        case "$input" in
-            "Q")
-                echo "Exiting..."
-                exit
-                ;;
-            "q")
-                echo "Exiting..."
-                exit
-                ;;
-        esac
-
-    fi
+            fi
+            ;;
+        "Q"|"q")
+            echo "Exiting..."
+            exit
+            ;;
+    esac
 
 # Any key press resets the auto_quit_counter
 if [ "${#input}" != 0 ]; then
