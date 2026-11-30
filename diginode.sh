@@ -5203,8 +5203,9 @@ temperature_bar() {
 #     headers received out of the network's height (as the node's peers report it).
 #  2. SYNC PROGRESS - once the headers are in and the blocks are being downloaded: a bar for the sync progress.
 # Each shows a bar (rounded down, so it is never full early), the percentage, and the count on the right (and the
-# blockchain size in stage 2, if there is room). The widest version that fits is used: a 40-block bar (one block per
-# 2.5%); then 20 blocks (one per 5%); then 10 (one per 10%); then no bar. Once synced, it is the BLOCK HEIGHT row again.
+# blockchain size in stage 2). The longest bar that fits with all of that is used: 100 blocks (one per 1%), 50 (2%),
+# 40 (2.5%), 25 (4%), 20 (5%) or 10 (10%); if even 10 doesn't fit, the size (or "of <network height>") is left out to
+# make room, then the bar. Once synced, it is the BLOCK HEIGHT row again.
 # Returns 1 (and shows nothing) if the node is synced.
 #
 # Usage: display_sync_progress_row <sync % (e.g. "45.23 ")> <sync progress ("synced" or not)> <block count> <size>
@@ -5226,7 +5227,9 @@ display_sync_progress_row() {
         local headers_f network_f
         printf -v headers_f "%'d" "$headers"; printf -v network_f "%'d" "$network"
         leftcol=" ║                ║   SYNC HEADERS ║  "
-        rights=("40|$headers_f of $network_f Headers" "20|$headers_f of $network_f Headers" "20|$headers_f Headers" "10|$headers_f Headers" "0|$headers_f Headers")
+        rights=()
+        for len in 100 50 40 25 20 10; do rights+=("$len|$headers_f of $network_f Headers"); done
+        rights+=("20|$headers_f Headers" "10|$headers_f Headers" "0|$headers_f Headers")
     else
         # Stage 2: blocks (the % in hundredths, 45.23 -> 4523)
         local frac=${perc#*.}
@@ -5234,10 +5237,12 @@ display_sync_progress_row() {
         frac="${frac}00"; frac=${frac:0:2}
         hundredths=$(( whole * 100 + 10#$frac ))
         leftcol=" ║                ║  SYNC PROGRESS ║  "
-        rights=("40|$3 Blocks | Size: ${4}b" "20|$3 Blocks | Size: ${4}b" "20|$3 Blocks" "10|$3 Blocks" "0|$3 Blocks")
+        rights=()
+        for len in 100 50 40 25 20 10; do rights+=("$len|$3 Blocks | Size: ${4}b"); done
+        rights+=("20|$3 Blocks" "10|$3 Blocks" "0|$3 Blocks")
     fi
 
-    local bar="■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■" try3 len3 len4 used
+    local bar="■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■" try3 len3 len4 used
     for try in "${rights[@]}"; do
         local blocks=${try%%|*} right=${try#*|}
         used=$(( hundredths * blocks / 10000 ))
