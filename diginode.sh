@@ -5162,11 +5162,11 @@ dgnt_visible_length() {
     REPLY=${#text}
 }
 
-# A usage bar for the DISK / MEMORY / SWAP / CPU USAGE rows, in REPLY: 10, 20 or 40 blocks (one for each 10%, 5% or
-# 2.5%, rounded to the nearest), filling from the left - used in white (red at 80% or more), free in dim grey. Empty if
+# A usage bar for the DISK / MEMORY / SWAP / CPU USAGE rows, in REPLY: 10, 20, 40 or 50 blocks (one for each 10%, 5%,
+# 2.5% or 2%, rounded to the nearest), filling from the left - used in white (red at 80% or more), free in dim grey. Empty if
 # the % isn't known.
 #
-# Usage: usage_bar <percent> [length: 10 (default), 20 or 40]
+# Usage: usage_bar <percent> [length: 10 (default), 20, 40 or 50]
 usage_bar() {
     REPLY=""
     [[ "$1" =~ ^[0-9]+$ ]] || return
@@ -5175,15 +5175,15 @@ usage_bar() {
     [ "$used" -gt "$length" ] && used=$length
     local colour="$dbcol_bwht"
     [ "$1" -ge 80 ] && colour="$dbcol_bred"
-    local bar="■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■"
+    local bar="■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■"
     REPLY="${colour}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( length - used ))}${dbcol_rst}"
 }
 
 # A temperature bar for the TEMPERATURE row (Raspberry Pi only), in REPLY: how close the Pi is to 80 °C, where it
-# slows itself down (Raspberry Pi 4 and 5) - a full bar is 80 °C (10, 20 or 40 blocks, like the usage bars). White
+# slows itself down (Raspberry Pi 4 and 5) - a full bar is 80 °C (10, 20, 40 or 50 blocks, like the usage bars). White
 # normally, yellow from 70 °C, red at 80 °C or more. Empty if the temperature isn't known.
 #
-# Usage: temperature_bar <°C> [length: 10 (default), 20 or 40]
+# Usage: temperature_bar <°C> [length: 10 (default), 20, 40 or 50]
 temperature_bar() {
     REPLY=""
     [[ "$1" =~ ^-?[0-9]+$ ]] || return
@@ -5194,7 +5194,7 @@ temperature_bar() {
     local colour="$dbcol_bwht"
     [ "$1" -ge 70 ] && colour="$dbcol_bylw"
     [ "$1" -ge 80 ] && colour="$dbcol_bred"
-    local bar="■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■"
+    local bar="■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■"
     REPLY="${colour}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( length - used ))}${dbcol_rst}"
 }
 
@@ -5263,7 +5263,7 @@ display_sync_progress_row() {
 # Does a row have room for a usage bar of the given length (+ 2 spaces), with at least one space before its right-hand
 # column (if it has one)?
 #
-# Usage: usage_bar_fits "<col 1+2 text>" "<col 3 text>" "<col 4 text, or empty>" [length: 10 (default), 20 or 40]
+# Usage: usage_bar_fits "<col 1+2 text>" "<col 3 text>" "<col 4 text, or empty>" [length: 10 (default), 20, 40 or 50]
 usage_bar_fits() {
     local len3 len4=0 length=${4:-10}
     dgnt_visible_length "$2"; len3=$REPLY
@@ -6310,11 +6310,11 @@ if [ "$SWAPTOTAL_HR" != "0B" ] && [ "$SWAPTOTAL_HR" != "" ]; then # only display
 fi
 
 # Usage bars at the start of each row: all the same length, so they line up - the longest that fits on every row that
-# has one (DISK, MEMORY, SWAP and CPU USAGE, and TEMPERATURE on a Raspberry Pi): 40 blocks, 20, 10, or none.
+# has one (DISK, MEMORY, SWAP and CPU USAGE, and TEMPERATURE on a Raspberry Pi): 50 blocks, 40, 20, 10, or none.
 temperature_bar_candidate="NO"
 if [ "$temperature" != "" ] && [[ "$MODEL" == *"Raspberry Pi"* ]]; then temperature_bar_candidate="YES"; fi
 usage_bar_len=0
-for usage_bar_try in 40 20 10; do
+for usage_bar_try in 50 40 20 10; do
     usage_bar_fits "$disk_row_1_2" "$disk_row_3" "$disk_row_4" "$usage_bar_try" || continue
     usage_bar_fits "$mem_row_1_2" "$mem_row_3" "$mem_row_4" "$usage_bar_try" || continue
     if [ "$swap_row_show" = "YES" ]; then
