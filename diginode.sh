@@ -2561,6 +2561,60 @@ fi
 }
 
 
+# Read one value from an answer from digibyte-cli into REPLY (empty if it isn't there), without jq. jq takes about
+# 0.1 seconds to start on a Raspberry Pi, and the Dashboard reads several values from each node every second, so using
+# jq made each refresh take well over a second. Only for values at the top level of the answer (numbers, true/false
+# and simple strings): it finds the first "<key>": in the text.
+#
+# Usage: dgb_json_get "$json" <key>    (e.g. dgb_json_get "$mempool" size; echo "$REPLY")
+dgb_json_get() {
+    REPLY=""
+    local re="\"$2\":[[:space:]]*(\"([^\"]*)\"|[-+.eE0-9]+|true|false)"
+    if [[ $1 =~ $re ]]; then
+        REPLY=${BASH_REMATCH[1]}
+        if [[ $REPLY == \"* ]]; then REPLY=${BASH_REMATCH[2]}; fi
+    fi
+}
+
+
+# Get a DigiByte node's peer counts, without jq: sets DGB_PEERS_TOTAL, DGB_PEERS_IN_COUNT and DGB_PEERS_OUT_COUNT
+# (empty if the node doesn't answer). One getnetworkinfo call gives all three on DigiByte Core v8.22 and later; older
+# versions don't have connections_in/out, so their peers are counted from getpeerinfo instead.
+#
+# Usage: get_dgb_peer_counts [-testnet]
+get_dgb_peer_counts() {
+    local info peers
+    DGB_PEERS_TOTAL=""; DGB_PEERS_IN_COUNT=""; DGB_PEERS_OUT_COUNT=""
+    info=$(dgb_cli "$@" getnetworkinfo 2>/dev/null)
+    dgb_json_get "$info" connections;     DGB_PEERS_TOTAL=$REPLY
+    dgb_json_get "$info" connections_in;  DGB_PEERS_IN_COUNT=$REPLY
+    dgb_json_get "$info" connections_out; DGB_PEERS_OUT_COUNT=$REPLY
+    if [ -n "$DGB_PEERS_TOTAL" ] && [ -z "$DGB_PEERS_IN_COUNT" ]; then
+        peers=$(dgb_cli "$@" getpeerinfo 2>/dev/null)
+        DGB_PEERS_IN_COUNT=$(grep -c '"inbound": *true' <<< "$peers")
+        DGB_PEERS_OUT_COUNT=$(grep -c '"inbound": *false' <<< "$peers")
+    fi
+}
+
+
+# Get a node's mempool, without jq: sets DGB_MEMPOOL_Q_LOADED, _TXES, _BYTES and _TOTALFEE (the fee without trailing
+# zeros, e.g. 0.0012, or 0 - as the Dashboard showed it before).
+#
+# Usage: get_dgb_mempool [-testnet]
+get_dgb_mempool() {
+    local info
+    info=$(dgb_cli "$@" getmempoolinfo 2>/dev/null)
+    dgb_json_get "$info" loaded;    DGB_MEMPOOL_Q_LOADED=$REPLY
+    dgb_json_get "$info" size;      DGB_MEMPOOL_Q_TXES=$REPLY
+    dgb_json_get "$info" bytes;     DGB_MEMPOOL_Q_BYTES=$REPLY
+    dgb_json_get "$info" total_fee; DGB_MEMPOOL_Q_TOTALFEE=$REPLY
+    if [[ $DGB_MEMPOOL_Q_TOTALFEE == *.* ]]; then
+        while [[ $DGB_MEMPOOL_Q_TOTALFEE == *0 ]]; do DGB_MEMPOOL_Q_TOTALFEE=${DGB_MEMPOOL_Q_TOTALFEE%0}; done
+        DGB_MEMPOOL_Q_TOTALFEE=${DGB_MEMPOOL_Q_TOTALFEE%.}
+    fi
+}
+
+
 # Get a DigiByte node's sync progress as a value from 0 to 1, with 8 decimal places (empty if the node doesn't answer).
 #
 # Usage: get_dgb_sync_value [-testnet]
@@ -2571,16 +2625,26 @@ fi
 # it has finished its initial block download. (printf turns very small values like 1.8e-07, seen at the start of a
 # sync, into a plain decimal.)
 get_dgb_sync_value() {
-    dgb_cli "$@" getblockchaininfo 2>/dev/null | jq -r '
-        . as $i
-        | (if $i.chain == "test" then
-               (if $i.initialblockdownload == false then 1
-                elif ($i.headers // 0) > 0 then $i.blocks / $i.headers
-                else 0 end)
-           else $i.verificationprogress end) as $v
-        | if $v == null then empty
-          elif ($i.chain == "main" or $i.chain == "test") and $i.initialblockdownload == true and $v > 0.9999 then 0.9999
-          else $v end' 2>/dev/null | awk '{printf "%.8f", $1}'
+    local info chain blocks headers progress ibd
+    info=$(dgb_cli "$@" getblockchaininfo 2>/dev/null)
+    [ -z "$info" ] && return
+    dgb_json_get "$info" chain;                chain=$REPLY
+    dgb_json_get "$info" blocks;               blocks=$REPLY
+    dgb_json_get "$info" headers;              headers=$REPLY
+    dgb_json_get "$info" verificationprogress; progress=$REPLY
+    dgb_json_get "$info" initialblockdownload; ibd=$REPLY
+    awk -v chain="$chain" -v blocks="$blocks" -v headers="$headers" -v progress="$progress" -v ibd="$ibd" 'BEGIN {
+        if (chain == "test") {
+            if (ibd == "false") v = 1
+            else if (headers + 0 > 0) v = (blocks + 0) / (headers + 0)
+            else v = 0
+        } else {
+            if (progress == "") exit
+            v = progress + 0
+        }
+        if ((chain == "main" || chain == "test") && ibd == "true" && v > 0.9999) v = 0.9999
+        printf "%.8f", v
+    }'
 }
 
 
@@ -3440,10 +3504,13 @@ TIME_NOW_UNIX=$(date +%s)
 loopcounter=$((loopcounter+1))
 
 # Get current memory usage
-RAMUSED_HR=$(free --mega -h | tr -s ' ' | sed '/^Mem/!d' | cut -d" " -f3)
-RAMAVAIL_HR=$(free --mega -h | tr -s ' ' | sed '/^Mem/!d' | cut -d" " -f6)
-SWAPUSED_HR=$(free --mega -h | tr -s ' ' | sed '/^Swap/!d' | cut -d" " -f3)
-SWAPAVAIL_HR=$(free --mega -h | tr -s ' ' | sed '/^Swap/!d' | cut -d" " -f4)
+# (one call to free; "free" memory is the available column - memory used for caching is given back when needed)
+while read -r free_label free_total free_used free_free free_shared free_cache free_avail; do
+    case "$free_label" in
+        Mem:)  RAMUSED_HR=$free_used;  RAMAVAIL_HR=$free_avail ;;
+        Swap:) SWAPUSED_HR=$free_used; SWAPAVAIL_HR=$free_free ;;
+    esac
+done < <(free --mega -h)
 
 # Get current system temp
 temperature=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)
@@ -3597,14 +3664,13 @@ if [ "$DGB_STATUS" = "running" ]; then
 
   # query mempool data if the blockchain is synced and mempool feature is enabled
   if [[ ( "$DGB_BLOCKSYNC_PROGRESS" = "synced" && "$SM_DISPLAY_MAINNET_MEMPOOL" = "YES" && "$DGB_NETWORK_CURRENT" = "MAINNET" ) || ( "$DGB_BLOCKSYNC_PROGRESS" = "synced" && "$SM_DISPLAY_TESTNET_MEMPOOL" = "YES" && "$DGB_NETWORK_CURRENT" = "TESTNET" ) ]]; then
-    DGB_MEMPOOL_QUERY=$(dgb_cli getmempoolinfo 2>/dev/null)
-
-    DGB_MEMPOOL_LOADED=$(echo $DGB_MEMPOOL_QUERY 2>/dev/null | jq '.loaded' 2>/dev/null)
+    get_dgb_mempool
+    DGB_MEMPOOL_LOADED=$DGB_MEMPOOL_Q_LOADED
  
     if [ "$DGB_MEMPOOL_LOADED" = true ]; then
-        DGB_MEMPOOL_TXES=$(echo $DGB_MEMPOOL_QUERY 2>/dev/null | jq '.size' 2>/dev/null)
-        DGB_MEMPOOL_BYTES=$(echo $DGB_MEMPOOL_QUERY 2>/dev/null | jq '.bytes' 2>/dev/null)
-        DGB_MEMPOOL_TOTALFEE=$(echo $DGB_MEMPOOL_QUERY 2>/dev/null | jq '.total_fee' 2>/dev/null)
+        DGB_MEMPOOL_TXES=$DGB_MEMPOOL_Q_TXES
+        DGB_MEMPOOL_BYTES=$DGB_MEMPOOL_Q_BYTES
+        DGB_MEMPOOL_TOTALFEE=$DGB_MEMPOOL_Q_TOTALFEE
 
         # The display counter will hide the mempool data if there are no transactions present at launch or after there 
         # have not been any for x seconds (where x is set by the SM_MEMPOOL_DISPLAY_TIMEOUT variable in diginode.settings).
@@ -3634,7 +3700,9 @@ if [ "$DGB_STATUS" = "running" ]; then
   dgb_online_since=$(date -ud "@$dgb_start_time" +"%H:%M %d %b %Y %Z")
 
   # Show port warning if connections are less than or equal to 7
-  DGB_CONNECTIONS=$(dgb_cli getconnectioncount 2>/dev/null)
+  # (one getnetworkinfo call gives the total and the in/out counts)
+  get_dgb_peer_counts
+  DGB_CONNECTIONS=$DGB_PEERS_TOTAL
   if [ $DGB_CONNECTIONS -le 8 ]; then
     DGB_CONNECTIONS_MSG="Warning: Low Connections!"
   fi
@@ -3644,11 +3712,8 @@ if [ "$DGB_STATUS" = "running" ]; then
 
   # Lookup incoming and outgoing connections
   if [ $DGB_CONNECTIONS != "" ]; then
-    DGB_PEERS=$(digibyte-cli getpeerinfo)
-
-    # Count inbound and outbound using the saved JSON
-    DGB_PEERS_IN=$(echo "$DGB_PEERS" | jq '[.[] | select(.inbound == true)] | length')
-    DGB_PEERS_OUT=$(echo "$DGB_PEERS" | jq '[.[] | select(.inbound == false)] | length')
+    DGB_PEERS_IN=$DGB_PEERS_IN_COUNT
+    DGB_PEERS_OUT=$DGB_PEERS_OUT_COUNT
 
   fi
 
@@ -3761,14 +3826,13 @@ if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
 
     # query mempool data if the testnet blockchain is synced and mempool feature is enabled
       if [[ "$DGB2_BLOCKSYNC_PROGRESS" = "synced" && "$SM_DISPLAY_TESTNET_MEMPOOL" = "YES" ]]; then
-        DGB2_MEMPOOL_QUERY=$(dgb_cli -testnet getmempoolinfo 2>/dev/null)
-
-        DGB2_MEMPOOL_LOADED=$(echo $DGB2_MEMPOOL_QUERY 2>/dev/null | jq '.loaded' 2>/dev/null)
+        get_dgb_mempool -testnet
+        DGB2_MEMPOOL_LOADED=$DGB_MEMPOOL_Q_LOADED
      
         if [ "$DGB2_MEMPOOL_LOADED" = true ]; then
-            DGB2_MEMPOOL_TXES=$(echo $DGB2_MEMPOOL_QUERY 2>/dev/null | jq '.size' 2>/dev/null)
-            DGB2_MEMPOOL_BYTES=$(echo $DGB2_MEMPOOL_QUERY 2>/dev/null | jq '.bytes' 2>/dev/null)
-            DGB2_MEMPOOL_TOTALFEE=$(echo $DGB2_MEMPOOL_QUERY 2>/dev/null | jq '.total_fee' 2>/dev/null)
+            DGB2_MEMPOOL_TXES=$DGB_MEMPOOL_Q_TXES
+            DGB2_MEMPOOL_BYTES=$DGB_MEMPOOL_Q_BYTES
+            DGB2_MEMPOOL_TOTALFEE=$DGB_MEMPOOL_Q_TOTALFEE
 
             # The display counter will hide the mempool data if there are no transactions present at launch or after there 
             # have not been any for x seconds (where x is set by the SM_MEMPOOL_DISPLAY_TIMEOUT variable in diginode.settings).
@@ -3800,7 +3864,9 @@ if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
   dgb2_online_since=$(date -ud "@$dgb2_start_time" +"%H:%M %d %b %Y %Z")
 
 # Show port warning if connections are less than or equal to 7
-  DGB2_CONNECTIONS=$(dgb_cli -testnet getconnectioncount 2>/dev/null)
+  # (one getnetworkinfo call gives the total and the in/out counts)
+  get_dgb_peer_counts -testnet
+  DGB2_CONNECTIONS=$DGB_PEERS_TOTAL
   if [ $DGB2_CONNECTIONS -le 8 ]; then
     DGB2_CONNECTIONS_MSG="Warning: Low Connections!"
   fi
@@ -3810,11 +3876,8 @@ if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
 
   # Lookup incoming and outgoing connections
   if [ $DGB2_CONNECTIONS != "" ]; then
-    DGB2_PEERS=$(digibyte-cli -testnet getpeerinfo)
-
-    # Count inbound and outbound using the saved JSON
-    DGB2_PEERS_IN=$(echo "$DGB2_PEERS" | jq '[.[] | select(.inbound == true)] | length')
-    DGB2_PEERS_OUT=$(echo "$DGB2_PEERS" | jq '[.[] | select(.inbound == false)] | length')
+    DGB2_PEERS_IN=$DGB_PEERS_IN_COUNT
+    DGB2_PEERS_OUT=$DGB_PEERS_OUT_COUNT
 
   fi
 
