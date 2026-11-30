@@ -2,6 +2,7 @@
 
 ### DigiNode Tools - Unreleased
 - Improvement: **Faster DigiNode Dashboard** - DigiNode Dashboard now refreshes every second, as it was meant to. On a Raspberry Pi running a Dual Node, it took nearly 3 seconds to refresh, because of the way it read the information from your DigiByte nodes. Key presses are quicker to respond too.
+- Improvement: **Hide the network section completely** - Pressing N in DigiNode Dashboard now hides the whole NETWORK section, so a screenshot you share doesn't even show that it was hidden. Press N again to show it.
 - Fix: **Free memory on DigiNode Dashboard** - The MEMORY USAGE row now shows how much memory is available. Before, it showed how much memory Linux was using as a cache, which is often a similar number, but not the same.
 
 ### DigiNode Tools v26.11.02 - 2026-11-17

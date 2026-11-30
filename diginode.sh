@@ -5232,14 +5232,14 @@ center_quit_line() {
 
 # generate quit message
 if [ "$generate_quit_message" = "yes" ]; then
-    quit_message_text="${dbcol_bld}Ctrl-C${dbcol_rst} or ${dbcol_bld}Q${dbcol_rst} to quit. ${dbcol_bld}N${dbcol_rst} to $( [ "$SM_HIDE_NETWORK" = "YES" ] && echo "show" || echo "hide" ) IPs."
+    quit_message_text="${dbcol_bld}Ctrl-C${dbcol_rst} or ${dbcol_bld}Q${dbcol_rst} to quit. ${dbcol_bld}N${dbcol_rst} to show/hide Network."
     quit_message=$(center_quit_message "$quit_message_text")
     generate_quit_message="no"
 fi
 
 # generate quit message with port test
 if [ "$generate_quit_message_with_porttest" = "yes" ]; then
-    quit_message_text="${dbcol_bld}Ctrl-C${dbcol_rst} or ${dbcol_bld}Q${dbcol_rst} to quit. ${dbcol_bld}P${dbcol_rst} to test open ports. ${dbcol_bld}N${dbcol_rst} to $( [ "$SM_HIDE_NETWORK" = "YES" ] && echo "show" || echo "hide" ) IPs."
+    quit_message_text="${dbcol_bld}Ctrl-C${dbcol_rst} or ${dbcol_bld}Q${dbcol_rst} to quit. ${dbcol_bld}P${dbcol_rst} to test open ports. ${dbcol_bld}N${dbcol_rst} to show/hide Network."
     quit_messsage_with_port_test=$(center_quit_message "$quit_message_text")
     generate_quit_message_with_porttest="no"
 fi
@@ -5733,12 +5733,9 @@ echo "$sm_row_08" # "╚" "═" "╩" "═" "═" "═" "╝"
 
 echo "$sm_row_01" # "╔" "═" "╦" "═" "╦" "═" "╗"
 
-# The network section shows your IP and onion addresses. Press N to hide it, e.g. before sharing a screenshot.
-if [ "$SM_HIDE_NETWORK" = "YES" ]; then
-
-    db_content_c1_c2_c3f " ║ NETWORK        ║                ║  " "Hidden - press N to show your IP addresses"
-
-else
+# The network section shows your IP and onion addresses. Press N to hide it completely, e.g. before sharing a
+# screenshot (the box then starts with the SYSTEM section).
+if [ "$SM_HIDE_NETWORK" != "YES" ]; then
 
     ip4_leftcol=" ║ NETWORK        ║    IP4 ADDRESS ║  "
     ip4_int_off_ext_off="Internal: ${dbcol_bred}$IP4_INTERNAL${dbcol_rst}   External: ${dbcol_bred}$IP4_EXTERNAL${dbcol_rst}"
@@ -5869,9 +5866,9 @@ else
         fi
     fi
 
-fi
+    echo "$sm_row_03" # "╠" "═" "╬" "═" "╬" "═" "╣"
 
-echo "$sm_row_03" # "╠" "═" "╬" "═" "╬" "═" "╣"
+fi
 
 
 
@@ -6237,9 +6234,6 @@ read -t 0.1 -s -n 1 input
         else
             SM_HIDE_NETWORK="YES"
         fi
-        # Update the footer to say "show" or "hide"
-        generate_quit_message="yes"
-        generate_quit_message_with_porttest="yes"
         input=""
     fi
 
