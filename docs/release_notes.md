@@ -4,6 +4,7 @@
 - Improvement: **Faster DigiNode Dashboard** - DigiNode Dashboard now refreshes exactly once a second, as it was meant to, and responds to a key press straight away. On a Raspberry Pi running a Dual Node, it took nearly 3 seconds to refresh, and paused for longer every few seconds. It also does much less work in the background, and writes to your disk far less often.
 - Improvement: **Hide the network section completely** - Pressing N in DigiNode Dashboard now hides the whole NETWORK section, so a screenshot you share doesn't even show that it was hidden. Press N again to show it.
 - Improvement: **Hide your wallet balance** - If your wallet holds DGB, press W in DigiNode Dashboard to hide the WALLET BALANCE row, for example before sharing a screenshot. Press W again to show it.
+- Fix: **Testnet wallet balance** - On a Dual Node, DigiNode Dashboard showed the whole-number part of your mainnet wallet balance as part of your testnet wallet balance.
 - Fix: **Free memory on DigiNode Dashboard** - The MEMORY USAGE row now shows how much memory is available. Before, it showed how much memory Linux was using as a cache, which is often a similar number, but not the same.
 
 ### DigiNode Tools v26.11.02 - 2026-11-17

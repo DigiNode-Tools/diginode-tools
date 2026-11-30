@@ -11665,7 +11665,7 @@ get_dgb2_wallet_balance() {
             DGB2_WALLET_BALANCE_DECIMAL=$(echo $DGB2_WALLET_BALANCE | cut -d'.' -f2)
             DGB2_WALLET_BALANCE_INTEGER=$(echo $DGB2_WALLET_BALANCE | cut -d'.' -f1)
             DGB2_WALLET_BALANCE_INTEGER=$(printf "%'d" $DGB2_WALLET_BALANCE_INTEGER)
-            DGB2_WALLET_BALANCE=${DGB_WALLET_BALANCE_INTEGER}.${DGB2_WALLET_BALANCE_DECIMAL}
+            DGB2_WALLET_BALANCE=${DGB2_WALLET_BALANCE_INTEGER}.${DGB2_WALLET_BALANCE_DECIMAL}
         fi
     fi
 }
@@ -13589,7 +13589,16 @@ query_digibyte_tor() {
 query_digibyte_port() {
 
     # Get primary DigiByte Node listening port
-    DGB_LISTEN_PORT_QUERY=$(dgb_cli getnetworkinfo 2>/dev/null | jq .localaddresses[0].port)
+    # (the first "port" in getnetworkinfo is localaddresses[0].port - read without jq, which is slow to start on a
+    # Raspberry Pi: "null" if the node answered but has no local address, as jq gave, empty if it didn't answer)
+    local dgb_port_info dgb_port_re='"port":[[:space:]]*([0-9]+)'
+    dgb_port_info=$(dgb_cli getnetworkinfo 2>/dev/null)
+    DGB_LISTEN_PORT_QUERY=""
+    if [[ $dgb_port_info =~ $dgb_port_re ]]; then
+        DGB_LISTEN_PORT_QUERY=${BASH_REMATCH[1]}
+    elif [ -n "$dgb_port_info" ]; then
+        DGB_LISTEN_PORT_QUERY="null"
+    fi
     if [ "$DGB_LISTEN_PORT_QUERY" != "" ]; then
         DGB_LISTEN_PORT=$DGB_LISTEN_PORT_QUERY
         DGB_LISTEN_PORT_LIVE="YES" # We have a live value direct from digibyte-cli
@@ -13665,7 +13674,14 @@ query_digibyte_port() {
     if [ "$SETUP_DUAL_NODE" = "YES" ] || [ "$DGB_DUAL_NODE" = "YES" ]; then
 
         # Get secondary DigiByte Node listening port
-        DGB2_LISTEN_PORT_QUERY=$(dgb_cli -testnet getnetworkinfo 2>/dev/null | jq .localaddresses[0].port)
+        # (read without jq, as for the primary node above)
+        dgb_port_info=$(dgb_cli -testnet getnetworkinfo 2>/dev/null)
+        DGB2_LISTEN_PORT_QUERY=""
+        if [[ $dgb_port_info =~ $dgb_port_re ]]; then
+            DGB2_LISTEN_PORT_QUERY=${BASH_REMATCH[1]}
+        elif [ -n "$dgb_port_info" ]; then
+            DGB2_LISTEN_PORT_QUERY="null"
+        fi
         if [ "$DGB2_LISTEN_PORT_QUERY" != "" ]; then
             DGB2_LISTEN_PORT=$DGB2_LISTEN_PORT_QUERY
             DGB2_LISTEN_PORT_LIVE="YES" # We have a live value direct from digibyte-cli

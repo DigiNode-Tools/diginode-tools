@@ -2597,6 +2597,18 @@ get_dgb_peer_counts() {
 }
 
 
+# Get a node's onion (Tor) address into REPLY, without jq: the first .onion address in getnetworkinfo's localaddresses
+# (empty if it has none, or the node doesn't answer).
+#
+# Usage: get_dgb_onion_address [-testnet]
+get_dgb_onion_address() {
+    local info re='"address":[[:space:]]*"([a-z2-7]+\.onion)"'
+    info=$(dgb_cli "$@" getnetworkinfo 2>/dev/null)
+    REPLY=""
+    if [[ $info =~ $re ]]; then REPLY=${BASH_REMATCH[1]}; fi
+}
+
+
 # Get a node's mempool, without jq: sets DGB_MEMPOOL_Q_LOADED, _TXES, _BYTES and _TOTALFEE (the fee without trailing
 # zeros, e.g. 0.0012, or 0 - as the Dashboard showed it before).
 #
@@ -3472,9 +3484,6 @@ status_loop() {
 while :
 do
 
-# When this refresh started (microseconds; bash 5 and later), so the wait at the end can be worked out
-loop_start_us=""
-[ -n "$EPOCHREALTIME" ] && loop_start_us=${EPOCHREALTIME//[.,]/}
 
 # Optional loop counter - useful for debugging
 # echo "Loop Count: $loopcounter"
@@ -3505,9 +3514,27 @@ fi
 #    UPDATE EVERY 1 SECOND - HARDWARE
 # ------------------------------------------------------------------------------
 
-# Update timenow variable with current time
-TIME_NOW=$(date -u +"%A, %d %B %Y %H:%M:%S %Z")
-TIME_NOW_UNIX=$(date +%s)
+# Update timenow variable with current time. Each frame is shown at the start of the second its clock shows (see the
+# wait at the end of the loop): normally the second after the last frame shown, so no second is ever skipped. Straight
+# after a key press, the frame is shown at once with the current second. If the Dashboard has fallen behind (e.g. a
+# refresh took over a second), it catches up with the current second. (bash 5 and later work this out themselves;
+# older bash uses date and shows each frame straight away.)
+dash_shown_at=""
+if [ -n "$EPOCHSECONDS" ]; then
+    TIME_NOW_UNIX=$EPOCHSECONDS
+    if [ "$dash_show_now" = "YES" ] || [ -z "$dash_last_shown" ]; then
+        dash_shown_at=$TIME_NOW_UNIX
+        [ -n "$dash_last_shown" ] && [ "$dash_last_shown" -gt "$dash_shown_at" ] && dash_shown_at=$dash_last_shown
+    else
+        dash_shown_at=$(( dash_last_shown + 1 ))
+        [ "$dash_shown_at" -lt "$TIME_NOW_UNIX" ] && dash_shown_at=$TIME_NOW_UNIX
+        [ "$dash_shown_at" -gt $(( TIME_NOW_UNIX + 1 )) ] && dash_shown_at=$(( TIME_NOW_UNIX + 1 ))
+    fi
+    TZ=UTC printf -v TIME_NOW '%(%A, %d %B %Y %H:%M:%S %Z)T' "$dash_shown_at"
+else
+    TIME_NOW=$(date -u +"%A, %d %B %Y %H:%M:%S %Z")
+    TIME_NOW_UNIX=$(date +%s)
+fi
 loopcounter=$((loopcounter+1))
 
 # Get current memory usage
@@ -4251,11 +4278,10 @@ if [ $TIME_DIF_10SEC -ge 10 ]; then
     fi
     if [ "$DGB_STATUS" = "running" ]; then
 
-        DGB_ONION_QUERY=$(dgb_cli getnetworkinfo 2>/dev/null | jq -r 'if any(.localaddresses[]; .address | endswith(".onion")) then "yes\(.localaddresses[] | select(.address | endswith(".onion")) | .address)" else "no" end')
-
-        if [[ $DGB_ONION_QUERY == yes* ]]; then
+        get_dgb_onion_address
+        if [ -n "$REPLY" ]; then
             DGB_TOR="on"
-            DGB_ONION_ADDRESS=$(echo $DGB_ONION_QUERY | cut -c 4-)
+            DGB_ONION_ADDRESS=$REPLY
         else
             DGB_TOR="off"
             DGB_ONION_ADDRESS=""
@@ -4265,11 +4291,10 @@ if [ $TIME_DIF_10SEC -ge 10 ]; then
     fi
     if [ "$DGB2_STATUS" = "running" ]; then
         
-        DGB2_ONION_QUERY=$(dgb_cli -testnet getnetworkinfo 2>/dev/null | jq -r 'if any(.localaddresses[]; .address | endswith(".onion")) then "yes\(.localaddresses[] | select(.address | endswith(".onion")) | .address)" else "no" end')
-
-        if [[ $DGB2_ONION_QUERY == yes* ]]; then
+        get_dgb_onion_address -testnet
+        if [ -n "$REPLY" ]; then
             DGB2_TOR="on"
-            DGB2_ONION_ADDRESS=$(echo $DGB2_ONION_QUERY | cut -c 4-)
+            DGB2_ONION_ADDRESS=$REPLY
         else
             DGB2_TOR="off"
             DGB2_ONION_ADDRESS=""
@@ -6265,33 +6290,52 @@ if [ "$STARTUP_LOOP" = true ]; then
 
 fi
 
-# end output double buffer
-if [ "$terminal_resized" = "no" ]; then
-    change_tip="yes"
-    echo "$output"
-fi
-
-# Display the quit message on exit
-trap quit_message EXIT
-
-# Wait for a key press until the next whole second, so the Dashboard refreshes once a second and a key press is
-# answered straight away. If this refresh took a second or more, only check for a key, so it carries on straight away.
-# (Without EPOCHREALTIME, i.e. bash older than 5, it waits 0.1 seconds as before.)
-loop_wait="0.1"
-if [ -n "$loop_start_us" ] && [ -n "$EPOCHREALTIME" ]; then
+# Wait until the next whole second before showing the frame, listening for a key press meanwhile, so every frame
+# appears exactly a second after the last one - however much work this refresh had to do (every 10 seconds and every
+# minute there is more). A key press stops the wait: this frame is shown at once, and so is the next one, which
+# shows what the key changed. If this refresh took a second or more, the frame is shown straight away.
+# (Without EPOCHREALTIME, i.e. bash older than 5, the frame is shown at once and it waits 0.1 seconds as before.)
+input=""
+if [ "$STARTUP_LOOP" != true ] && [ "$dash_show_now" != "YES" ] && [ -n "$dash_shown_at" ] && [ -n "$EPOCHREALTIME" ]; then
+    # Wait until the second the clock in this frame shows (dash_shown_at, worked out at the start of the loop)
     loop_now_us=${EPOCHREALTIME//[.,]/}
-    if [ $(( loop_now_us - loop_start_us )) -ge 1000000 ]; then
-        loop_wait="0.01"
-    else
-        loop_wait_us=$(( 1000000 - 10#${loop_now_us: -6} ))
+    loop_wait_us=$(( dash_shown_at * 1000000 - loop_now_us ))
+    if [ "$loop_wait_us" -gt 0 ]; then
         if [ "$loop_wait_us" -ge 1000000 ]; then
             loop_wait="1"
         else
             printf -v loop_wait '0.%06d' "$loop_wait_us"
         fi
+        read -t "$loop_wait" -s -n 1 input
     fi
 fi
-read -t "$loop_wait" -s -n 1 input
+dash_show_now="NO"
+
+# end output double buffer (if a key was pressed during the wait, this frame is skipped: the next one, shown straight
+# away, shows what the key changed)
+if [ "$terminal_resized" = "no" ] && [ -z "$input" ]; then
+    change_tip="yes"
+    echo "$output"
+    dash_last_shown=$dash_shown_at
+fi
+
+# Display the quit message on exit
+trap quit_message EXIT
+
+# Check for a key press, if there wasn't one during the wait
+if [ -z "$input" ]; then
+    if [ -n "$EPOCHREALTIME" ]; then
+        read -t 0.01 -s -n 1 input
+    else
+        read -t 0.1 -s -n 1 input
+    fi
+fi
+
+# A key was pressed: show the next frame straight away, so the change shows at once (and the clock carries on from
+# the frame on screen)
+if [ -n "$input" ]; then
+    dash_show_now="YES"
+fi
 
     # N: show or hide the network section (IP and onion addresses), e.g. before taking a screenshot to share
     if [ "$input" = "n" ] || [ "$input" = "N" ]; then
