@@ -5418,9 +5418,22 @@ else
 fi
 
 
+# The port forwarding warning is only needed while the connection count is low AND no other node has connected in: an
+# incoming connection shows the port is open (e.g. straight after a restart, with a few incoming connections, it isn't
+# shown). With Tor on, incoming connections can come through Tor without the port being open, so then it goes on the
+# connection count alone, as before.
+dgb_port_warn="NO"
+if [ "$DGB_STATUS" = "running" ] && [ "${DGB_CONNECTIONS:-0}" -le 8 ] && [ "$DGB_NETWORK_CURRENT" != "REGTEST" ]; then
+    if [ "$DGB_TOR" = "on" ] || [ "${DGB_PEERS_IN:-0}" -eq 0 ]; then dgb_port_warn="YES"; fi
+fi
+dgb2_port_warn="NO"
+if [ "$DGB2_STATUS" = "running" ] && [ "${DGB2_CONNECTIONS:-0}" -le 8 ]; then
+    if [ "$DGB2_TOR" = "on" ] || [ "${DGB2_PEERS_IN:-0}" -eq 0 ]; then dgb2_port_warn="YES"; fi
+fi
+
 # regenerate dgb_lowcon_msg
-if { [ "$DGB_STATUS" = "running" ] && [ $DGB_CONNECTIONS -le 8 ] && [ "$DGB_NETWORK_CURRENT" != "REGTEST" ]; } && [ "$generate_dgb_lowcon_msg" = "yes" ]; then
-    dgb_lowcon_msg="WARNING: Your DigiByte ${DGB_NETWORK_CURRENT,,} connection count is low. Have you forwarded port $DGB_LISTEN_PORT on your router? If yes, wait a few minutes. This message will disappear when the total connections reaches 9 or more. $dgb_lowcon_porttest_msg"
+if [ "$dgb_port_warn" = "YES" ] && [ "$generate_dgb_lowcon_msg" = "yes" ]; then
+    dgb_lowcon_msg="WARNING: Your DigiByte ${DGB_NETWORK_CURRENT,,} connection count is low, and no other nodes have connected to yours yet. Have you forwarded port $DGB_LISTEN_PORT on your router? If yes, wait a few minutes. This message will disappear once another node connects to yours. $dgb_lowcon_porttest_msg"
     dgb_lowcon_msg=$(format_bordered_paragraph "$dgb_lowcon_msg" " ║                ║         STATUS ║  " " ║                ║                ║  " "  ║ " "terminal_width")
     generate_dgb_lowcon_msg="no"
 fi
@@ -5432,8 +5445,8 @@ display_dgb_lowcon_msg() {
 } 
 
 # regenerate dgb2_lowcon_msg
-if { [ "$DGB2_STATUS" = "running" ] && [ $DGB2_CONNECTIONS -le 8 ]; } && [ "$generate_dgb2_lowcon_msg" = "yes" ]; then
-    dgb2_lowcon_msg="WARNING: Your DigiByte testnet connection count is low. Have you forwarded port $DGB2_LISTEN_PORT on your router? If yes, wait a few minutes. This message will disappear when the total connections reaches 9 or more. $dgb2_lowcon_porttest_msg"
+if [ "$dgb2_port_warn" = "YES" ] && [ "$generate_dgb2_lowcon_msg" = "yes" ]; then
+    dgb2_lowcon_msg="WARNING: Your DigiByte testnet connection count is low, and no other nodes have connected to yours yet. Have you forwarded port $DGB2_LISTEN_PORT on your router? If yes, wait a few minutes. This message will disappear once another node connects to yours. $dgb2_lowcon_porttest_msg"
     dgb2_lowcon_msg=$(format_bordered_paragraph "$dgb2_lowcon_msg" " ║                ║         STATUS ║  " " ║                ║                ║  " "  ║ " "terminal_width")
     generate_dgb2_lowcon_msg="no"
 fi
@@ -5650,7 +5663,7 @@ if [ "$DGB_STATUS" = "running" ]; then # Only display if primary DigiByte Node i
     fi
 
     # Display primary dgb node lowcon message
-    if [ $DGB_CONNECTIONS -le 8 ] && [ "$DGB_NETWORK_CURRENT" != "REGTEST" ]; then
+    if [ "$dgb_port_warn" = "YES" ]; then
         display_dgb_lowcon_msg
     fi
 
@@ -5788,7 +5801,7 @@ if [ "$DGB_DUAL_NODE" = "YES" ]; then
         echo "$sm_row_02_testnet" # "║" "(TESTNET)" "╠" "═" "╬" "═" "╣"
 
         # Display primary dgb node lowcon message
-        if [ $DGB2_CONNECTIONS -le 8 ]; then
+        if [ "$dgb2_port_warn" = "YES" ]; then
             display_dgb2_lowcon_msg
         fi
 
