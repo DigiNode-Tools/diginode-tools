@@ -5216,7 +5216,7 @@ display_sync_progress_row() {
     [[ "$perc" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
     local whole=${perc%%.*}
     [ "$whole" -ge 100 ] && return 1
-    local headers=${5:-0} network=${6:-0} leftcol rights hundredths
+    local headers=${5:-0} network=${6:-0} leftcol rights hundredths fill_colour
     [[ "$headers" =~ ^[0-9]+$ ]] || headers=0
     [[ "$network" =~ ^[0-9]+$ ]] || network=0
 
@@ -5227,6 +5227,7 @@ display_sync_progress_row() {
         local headers_f network_f
         printf -v headers_f "%'d" "$headers"; printf -v network_f "%'d" "$network"
         leftcol=" ║                ║   SYNC HEADERS ║  "
+        fill_colour="\e[37m"    # light grey, so the headers stage looks different from the blocks stage (white)
         rights=()
         for len in 100 50 40 25 20 10; do rights+=("$len|$headers_f of $network_f Headers"); done
         rights+=("20|$headers_f Headers" "10|$headers_f Headers" "0|$headers_f Headers")
@@ -5237,6 +5238,7 @@ display_sync_progress_row() {
         frac="${frac}00"; frac=${frac:0:2}
         hundredths=$(( whole * 100 + 10#$frac ))
         leftcol=" ║                ║    SYNC BLOCKS ║  "
+        fill_colour="$dbcol_bwht"
         rights=()
         for len in 100 50 40 25 20 10; do rights+=("$len|$3 Blocks | Size: ${4}b"); done
         rights+=("20|$3 Blocks" "10|$3 Blocks" "0|$3 Blocks")
@@ -5247,7 +5249,7 @@ display_sync_progress_row() {
         local blocks=${try%%|*} right=${try#*|}
         used=$(( hundredths * blocks / 10000 ))
         if [ "$blocks" -gt 0 ]; then
-            try3="${dbcol_bwht}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( blocks - used ))}${dbcol_rst}  ${perc} %"
+            try3="${fill_colour}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( blocks - used ))}${dbcol_rst}  ${perc} %"
         else
             try3="${perc} %"
         fi
