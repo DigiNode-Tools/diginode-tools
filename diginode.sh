@@ -2548,7 +2548,7 @@ if [ "$DGB_STATUS" = "running" ] || [ "$DGB_STATUS" = "startingup" ]; then # Onl
     if [ "$DGB_CONNECTIONS" = "" ]; then
         DGB_CONNECTIONS=0
     fi
-    if [ $DGB_CONNECTIONS -le 8 ] && [ "$DGB_NETWORK_CURRENT" != "REGTEST" ]; then # Only show if connection count is less or equal to 8 since it is clearly working with a higher count
+    if [ "${DGB_CONNECTIONS:-0}" -le 8 ] && [ "$DGB_NETWORK_CURRENT" != "REGTEST" ]; then # Only show if connection count is less or equal to 8 since it is clearly working with a higher count
         printf "  ╠════════════════╬════════════════════════════════════════════════════╣\\n"
         if grep -q ^"upnp=1" $DGB_CONF_FILE; then
             printf "  ║ DGB PORT       ║  " && printf "%-26s %24s %-4s\n" "Listening Port: ${txtbylw}${DGB_LISTEN_PORT}${txtrst}" "[ UPnP: Enabled" "]  ║"
@@ -3095,6 +3095,8 @@ pre_loop() {
           is_dgb_live_query=$($DGB_CLI $DGB_CLI_PROBE_TIMEOUT getblockcount 2>&1 1>/dev/null)
           if [ "$is_dgb_live_query" != "" ]; then
               DGB_ERROR_MSG=$(echo $is_dgb_live_query | cut -d ':' -f3)
+              # (a node turning requests away because its request queue is full is busy, not starting up)
+              [[ "${DGB_ERROR_MSG,,}" == *"work queue"* ]] && DGB_ERROR_MSG="Busy - waiting for it to respond..."
               clean_dgb_error_msg
           else
               DGB_STATUS="running"
@@ -3130,6 +3132,8 @@ pre_loop() {
           is_dgb2_live_query=$($DGB_CLI $DGB_CLI_PROBE_TIMEOUT -testnet getblockcount 2>&1 1>/dev/null)
           if [ "$is_dgb2_live_query" != "" ]; then
               DGB2_ERROR_MSG=$(echo $is_dgb2_live_query | cut -d ':' -f3)
+              # (a node turning requests away because its request queue is full is busy, not starting up)
+              [[ "${DGB2_ERROR_MSG,,}" == *"work queue"* ]] && DGB2_ERROR_MSG="Busy - waiting for it to respond..."
               clean_dgb_error_msg
           else
               DGB2_STATUS="running"
@@ -3783,7 +3787,8 @@ if [ $DGB_STATUS != "not_detected" ]; then
     # Quick check that the node is answering. If it is running but too busy to answer in time (e.g. while syncing),
     # show that it is busy and don't ask it anything else this time round, so the Dashboard doesn't appear frozen.
     #
-    # Grace period: while a node syncs it is often too busy to answer for a second or so. If it was answering before, keep
+    # Grace period: while a node syncs it is often too busy to answer for a second or so (a time-out, or its request queue
+    # is full and it turns requests away - "work queue depth exceeded"). If it was answering before, keep
     # showing its last figures (ask it nothing else this time) until it hasn't answered for 10 seconds in a row - only then
     # show it as busy. Otherwise the screen flickers between the node's figures and "not responding".
     dgb_busy_now="NO"
@@ -3796,7 +3801,7 @@ if [ $DGB_STATUS != "not_detected" ]; then
             [ -z "$dgb_unanswered_since" ] && dgb_unanswered_since=$SECONDS
             if [ -n "$DGB_BLOCKCOUNT_LOCAL" ] && [ "$dgb_was_answering" = "YES" ] && [ $(( SECONDS - dgb_unanswered_since )) -lt 10 ]; then
                 dgb_hold="YES"
-            elif [[ "$dgb_probe" == *"timeout"* ]]; then
+            elif [[ "$dgb_probe" == *"timeout"* ]] || [[ "${dgb_probe,,}" == *"work queue"* ]]; then
                 dgb_busy_now="YES"
                 DGB_STATUS="startingup"
                 DGB_ERROR_MSG="Busy - waiting for it to respond..."
@@ -3954,18 +3959,18 @@ if [ "$DGB_STATUS" = "running" ] && [ "$dgb_hold" != "YES" ]; then
   # Show port warning if connections are less than or equal to 7
   # (one getnetworkinfo call gives the total and the in/out counts)
   get_dgb_peer_counts
-  DGB_CONNECTIONS=$DGB_PEERS_TOTAL
-  if [ $DGB_CONNECTIONS -le 8 ]; then
+  [ -n "$DGB_PEERS_TOTAL" ] && DGB_CONNECTIONS=$DGB_PEERS_TOTAL    # (keep the last count if the node didn't answer)
+  if [ "${DGB_CONNECTIONS:-0}" -le 8 ]; then
     DGB_CONNECTIONS_MSG="Warning: Low Connections!"
   fi
-  if [ $DGB_CONNECTIONS -ge 9 ]; then
+  if [ "${DGB_CONNECTIONS:-0}" -ge 9 ]; then
     DGB_CONNECTIONS_MSG="Max: $DGB_MAXCONNECTIONS"
   fi
 
   # Lookup incoming and outgoing connections
-  if [ $DGB_CONNECTIONS != "" ]; then
-    DGB_PEERS_IN=$DGB_PEERS_IN_COUNT
-    DGB_PEERS_OUT=$DGB_PEERS_OUT_COUNT
+  if [ "$DGB_CONNECTIONS" != "" ]; then
+    [ -n "$DGB_PEERS_IN_COUNT" ] && DGB_PEERS_IN=$DGB_PEERS_IN_COUNT
+    [ -n "$DGB_PEERS_OUT_COUNT" ] && DGB_PEERS_OUT=$DGB_PEERS_OUT_COUNT
 
   fi
 
@@ -3995,7 +4000,8 @@ if [ $DGB2_STATUS != "not_detected" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
     # Quick check that the node is answering. If it is running but too busy to answer in time (e.g. while syncing),
     # show that it is busy and don't ask it anything else this time round, so the Dashboard doesn't appear frozen.
     #
-    # Grace period: while a node syncs it is often too busy to answer for a second or so. If it was answering before, keep
+    # Grace period: while a node syncs it is often too busy to answer for a second or so (a time-out, or its request queue
+    # is full and it turns requests away - "work queue depth exceeded"). If it was answering before, keep
     # showing its last figures (ask it nothing else this time) until it hasn't answered for 10 seconds in a row - only then
     # show it as busy. Otherwise the screen flickers between the node's figures and "not responding".
     dgb2_busy_now="NO"
@@ -4008,7 +4014,7 @@ if [ $DGB2_STATUS != "not_detected" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
             [ -z "$dgb2_unanswered_since" ] && dgb2_unanswered_since=$SECONDS
             if [ -n "$DGB2_BLOCKCOUNT_LOCAL" ] && [ "$dgb2_was_answering" = "YES" ] && [ $(( SECONDS - dgb2_unanswered_since )) -lt 10 ]; then
                 dgb2_hold="YES"
-            elif [[ "$dgb2_probe" == *"timeout"* ]]; then
+            elif [[ "$dgb2_probe" == *"timeout"* ]] || [[ "${dgb2_probe,,}" == *"work queue"* ]]; then
                 dgb2_busy_now="YES"
                 DGB2_STATUS="startingup"
                 DGB2_ERROR_MSG="Busy - waiting for it to respond..."
@@ -4166,18 +4172,18 @@ if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ] && [ "$dgb2_ho
 # Show port warning if connections are less than or equal to 7
   # (one getnetworkinfo call gives the total and the in/out counts)
   get_dgb_peer_counts -testnet
-  DGB2_CONNECTIONS=$DGB_PEERS_TOTAL
-  if [ $DGB2_CONNECTIONS -le 8 ]; then
+  [ -n "$DGB_PEERS_TOTAL" ] && DGB2_CONNECTIONS=$DGB_PEERS_TOTAL    # (keep the last count if the node didn't answer)
+  if [ "${DGB2_CONNECTIONS:-0}" -le 8 ]; then
     DGB2_CONNECTIONS_MSG="Warning: Low Connections!"
   fi
-  if [ $DGB2_CONNECTIONS -ge 9 ]; then
+  if [ "${DGB2_CONNECTIONS:-0}" -ge 9 ]; then
     DGB2_CONNECTIONS_MSG="Max: $DGB2_MAXCONNECTIONS"
   fi
 
   # Lookup incoming and outgoing connections
-  if [ $DGB2_CONNECTIONS != "" ]; then
-    DGB2_PEERS_IN=$DGB_PEERS_IN_COUNT
-    DGB2_PEERS_OUT=$DGB_PEERS_OUT_COUNT
+  if [ "$DGB2_CONNECTIONS" != "" ]; then
+    [ -n "$DGB_PEERS_IN_COUNT" ] && DGB2_PEERS_IN=$DGB_PEERS_IN_COUNT
+    [ -n "$DGB_PEERS_OUT_COUNT" ] && DGB2_PEERS_OUT=$DGB_PEERS_OUT_COUNT
 
   fi
 
@@ -4231,6 +4237,8 @@ if [ $TIME_DIF_10SEC -ge 10 ] && [ "$dgb_hold" != "YES" ] && [ "$dgb2_hold" != "
         fi
         if [ "$is_dgb_live_query" != "" ]; then
             DGB_ERROR_MSG=$(echo $is_dgb_live_query | cut -d ':' -f3)
+            # (a node turning requests away because its request queue is full is busy, not starting up)
+            [[ "${DGB_ERROR_MSG,,}" == *"work queue"* ]] && DGB_ERROR_MSG="Busy - waiting for it to respond..."
             clean_dgb_error_msg
         else
             TROUBLESHOOTING_MSG="10sec: startingup > running"
@@ -4361,6 +4369,8 @@ if [ $TIME_DIF_10SEC -ge 10 ] && [ "$dgb_hold" != "YES" ] && [ "$dgb2_hold" != "
             fi
             if [ "$is_dgb2_live_query" != "" ]; then
                 DGB2_ERROR_MSG=$(echo $is_dgb2_live_query | cut -d ':' -f3)
+                # (a node turning requests away because its request queue is full is busy, not starting up)
+                [[ "${DGB2_ERROR_MSG,,}" == *"work queue"* ]] && DGB2_ERROR_MSG="Busy - waiting for it to respond..."
                 clean_dgb_error_msg
             else
                 DGB2_TROUBLESHOOTING_MSG="10sec: startingup > running"
@@ -5624,13 +5634,13 @@ display_digifact_termwidth() {
 # FORMAT LOWCON MESSAGES BASED ON TERMINAL WIDTH
 
 # Enable primary mainnet node port test message when connections are low
-if { [ "$DGB_STATUS" = "running" ] && [ $DGB_CONNECTIONS -le 8 ] && [ "$DGB_NETWORK_CURRENT" = "MAINNET" ]; } && [ "$DGB_MAINNET_PORT_TEST_ENABLED" = "YES" ]; then
+if { [ "$DGB_STATUS" = "running" ] && [ "${DGB_CONNECTIONS:-0}" -le 8 ] && [ "$DGB_NETWORK_CURRENT" = "MAINNET" ]; } && [ "$DGB_MAINNET_PORT_TEST_ENABLED" = "YES" ]; then
     if [ "$dgb_lowcon_porttest_msg" != "For more help, press P to run a Port Test." ]; then
         dgb_lowcon_porttest_msg="For more help, press P to run a Port Test."
         generate_dgb_lowcon_msg="yes"
     fi
 # Enable primary node testnet port test message when connections are low
-elif { [ "$DGB_STATUS" = "running" ] && [ $DGB_CONNECTIONS -le 8 ] && [ "$DGB_NETWORK_CURRENT" = "TESTNET" ]; } && [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ]; then
+elif { [ "$DGB_STATUS" = "running" ] && [ "${DGB_CONNECTIONS:-0}" -le 8 ] && [ "$DGB_NETWORK_CURRENT" = "TESTNET" ]; } && [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ]; then
     if [ "$dgb_lowcon_porttest_msg" != "For more help, press P to run a Port Test." ]; then
         dgb_lowcon_porttest_msg="For more help, press P to run a Port Test."
         generate_dgb_lowcon_msg="yes"
@@ -5643,7 +5653,7 @@ else
 fi
 
 # Enable secondary node port test message when connections are low
-if { [ "$DGB2_STATUS" = "running" ] && [ $DGB2_CONNECTIONS -le 8 ]; } && [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ]; then
+if { [ "$DGB2_STATUS" = "running" ] && [ "${DGB2_CONNECTIONS:-0}" -le 8 ]; } && [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ]; then
     if [ "$dgb_lowcon_porttest_msg" != "For more help, press P to run a Port Test." ]; then
         dgb2_lowcon_porttest_msg="For more help, press P to run a Port Test."
         generate_dgb2_lowcon_msg="yes"
@@ -5884,7 +5894,7 @@ echo "$sm_row_01" # "╔" "═" "╦" "═" "╦" "═" "╗"
 # STATUS MONITOR DASHBOARD - DIGIBYTE PRIMARY NODE
 
 if [ "$DGB_STATUS" = "running" ]; then # Only display if primary DigiByte Node is running
-    if [ $DGB_CONNECTIONS -le 8 ]; then
+    if [ "${DGB_CONNECTIONS:-0}" -le 8 ]; then
         printf " ║ DIGIBYTE NODE  ║    CONNECTIONS ║  " && printf "%-${col_width_dgb_connections_low}s %29s %-3s\n" "$DGB_CONNECTIONS Peers  ( In: $DGB_PEERS_IN | Out: $DGB_PEERS_OUT )" "[ ${txtbred}$DGB_CONNECTIONS_MSG${txtrst} ]" " ║ "
     else
         printf " ║ DIGIBYTE NODE  ║    CONNECTIONS ║  " && printf "%-${col_width_dgb_connections_max}s %13s %-3s\n" "$DGB_CONNECTIONS Peers  ( In: $DGB_PEERS_IN | Out: $DGB_PEERS_OUT )" "[ $DGB_CONNECTIONS_MSG ]" " ║ "
@@ -6033,7 +6043,7 @@ fi
 if [ "$DGB_DUAL_NODE" = "YES" ]; then
 
     if [ "$DGB2_STATUS" = "running" ]; then # Only display if secondary DigiByte Node is running
-        if [ $DGB2_CONNECTIONS -le 8 ]; then
+        if [ "${DGB2_CONNECTIONS:-0}" -le 8 ]; then
             printf " ║ DIGIBYTE NODE  ║    CONNECTIONS ║  " && printf "%-${col_width_dgb_connections_low}s %29s %-3s\n" "$DGB2_CONNECTIONS Peers  ( In: $DGB2_PEERS_IN | Out: $DGB2_PEERS_OUT )" "[ ${txtbred}$DGB2_CONNECTIONS_MSG${txtrst} ]" " ║ "
         else
             printf " ║ DIGIBYTE NODE  ║    CONNECTIONS ║  " && printf "%-${col_width_dgb_connections_max}s %13s %-3s\n" "$DGB2_CONNECTIONS Peers  ( In: $DGB2_PEERS_IN | Out: $DGB2_PEERS_OUT )" "[ $DGB2_CONNECTIONS_MSG ]" " ║ "
@@ -6693,9 +6703,9 @@ printf "%${term_width}s\n"
 # STATUS MONITOR DASHBOARD - DIGIFACT
 
 # Display a random DigiFact
-if [ "$DGB_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "NO" ] && [ $DGB_CONNECTIONS -ge 9 ]; then
+if [ "$DGB_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "NO" ] && [ "${DGB_CONNECTIONS:-0}" -ge 9 ]; then
     display_digifact_termwidth
-elif [ "$DGB_STATUS" = "running" ] && [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ] && [ $DGB_CONNECTIONS -ge 9 ] && [ $DGB2_CONNECTIONS -ge 9 ]; then
+elif [ "$DGB_STATUS" = "running" ] && [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ] && [ "${DGB_CONNECTIONS:-0}" -ge 9 ] && [ "${DGB2_CONNECTIONS:-0}" -ge 9 ]; then
     display_digifact_termwidth
 fi
 
