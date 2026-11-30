@@ -5331,6 +5331,28 @@ center_quit_line() {
 
 
 
+# P (port test) is offered whenever a node is running and the external IP address is known: "test open ports" while a
+# test is still due, "test ports again" once every test has passed (pressing it then tests every running node again).
+port_test_offer="NO"
+port_test_due="NO"
+if [ "$IP4_EXTERNAL" != "OFFLINE" ] && [ "$IP4_EXTERNAL" != "" ]; then
+    if [ "$DGB_STATUS" = "running" ] || { [ "$DGB_DUAL_NODE" = "YES" ] && [ "$DGB2_STATUS" = "running" ]; }; then
+        port_test_offer="YES"
+    fi
+    if { [ "$IPFS_PORT_TEST_ENABLED" = "YES" ] && [ "$DGA_CONSOLE_QUERY" != "" ] && [ "$IPFS_PORT_NUMBER" != "" ]; } || \
+       { [ "$DGB_MAINNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "MAINNET" ]; } || \
+       { [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "TESTNET" ]; } || \
+       { [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB2_STATUS" = "running" ]; }; then
+        port_test_offer="YES"
+        port_test_due="YES"
+    fi
+fi
+# The footer's P wording depends on whether a test is due, so rebuild it when that changes
+if [ "$port_test_due" != "$port_test_due_shown" ]; then
+    port_test_due_shown=$port_test_due
+    generate_quit_message_with_porttest="yes"
+fi
+
 # Is there a WALLET BALANCE row to show or hide with W? (only while a synced node's wallet holds DGB)
 wallet_row_available="NO"
 if [ "$SM_DISPLAY_BALANCE" = "YES" ]; then
@@ -5363,7 +5385,7 @@ fi
 
 # generate quit message with port test
 if [ "$generate_quit_message_with_porttest" = "yes" ]; then
-    quit_message_text="${dbcol_bld}Ctrl-C${dbcol_rst} or ${dbcol_bld}Q${dbcol_rst} to quit. ${dbcol_bld}P${dbcol_rst} to test open ports. ${dbcol_bld}N${dbcol_rst} to $( [ "$SM_HIDE_NETWORK" = "YES" ] && echo "show" || echo "hide" ) Network.${quit_message_wallet}"
+    quit_message_text="${dbcol_bld}Ctrl-C${dbcol_rst} or ${dbcol_bld}Q${dbcol_rst} to quit. ${dbcol_bld}P${dbcol_rst} to $( [ "$port_test_due" = "YES" ] && echo "test open ports" || echo "test ports again" ). ${dbcol_bld}N${dbcol_rst} to $( [ "$SM_HIDE_NETWORK" = "YES" ] && echo "show" || echo "hide" ) Network.${quit_message_wallet}"
     quit_messsage_with_port_test=$(center_quit_message "$quit_message_text")
     generate_quit_message_with_porttest="no"
 fi
@@ -6219,13 +6241,7 @@ printf "%${term_width}s\n"
 
 # STATUS MONITOR DASHBOARD - QUIT MESSAGE
 
-if [ "$IPFS_PORT_TEST_ENABLED" = "YES" ] && [ "$DGA_CONSOLE_QUERY" != "" ] && [ "$IPFS_PORT_NUMBER" != "" ] && [ "$IP4_EXTERNAL" != "OFFLINE" ] && [ "$IP4_EXTERNAL" != "" ]; then
-    echo "$quit_messsage_with_port_test"
-elif [ "$DGB_MAINNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "MAINNET" ]; then
-    echo "$quit_messsage_with_port_test"
-elif [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "TESTNET" ]; then
-    echo "$quit_messsage_with_port_test"
-elif [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
+if [ "$port_test_offer" = "YES" ]; then
     echo "$quit_messsage_with_port_test"
 else
     echo "$quit_message"
@@ -6417,120 +6433,27 @@ fi
         input=""
     fi
 
-    if [ "$IPFS_PORT_TEST_ENABLED" = "YES" ] && [ "$DGA_CONSOLE_QUERY" != "" ] && [ "$IPFS_PORT_NUMBER" != "" ] && [ "$IP4_EXTERNAL" != "OFFLINE" ] && [ "$IP4_EXTERNAL" != "" ]; then
-
-        case "$input" in
-            "P")
+    case "$input" in
+        "P"|"p")
+            if [ "$port_test_offer" = "YES" ]; then
+                # Every test has already passed: test every running node again (the port test skips a port that has
+                # passed, so mark them as due)
+                if [ "$port_test_due" != "YES" ]; then
+                    if [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "MAINNET" ]; then DGB_MAINNET_PORT_TEST_ENABLED="YES"; fi
+                    if [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "TESTNET" ]; then DGB_TESTNET_PORT_TEST_ENABLED="YES"; fi
+                    if [ "$DGB_DUAL_NODE" = "YES" ] && [ "$DGB2_STATUS" = "running" ]; then DGB_TESTNET_PORT_TEST_ENABLED="YES"; fi
+                fi
                 echo "Running Port test..."
                 loopcounter=0
                 auto_quit_counter=$(date +%s)
                 port_test
-                ;;
-            "p")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "Q")
-                echo "Exiting..."
-                exit
-                ;;
-            "q")
-                echo "Exiting..."
-                exit
-                ;;
-        esac
-
-    elif [ "$DGB_MAINNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "MAINNET" ] && [ "$IP4_EXTERNAL" != "OFFLINE" ] && [ "$IP4_EXTERNAL" != "" ]; then
-
-        case "$input" in
-            "P")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "p")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "Q")
-                echo "Exiting..."
-                exit
-                ;;
-            "q")
-                echo "Exiting..."
-                exit
-                ;;
-        esac
-
-    elif [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "TESTNET" ] && [ "$IP4_EXTERNAL" != "OFFLINE" ] && [ "$IP4_EXTERNAL" != "" ]; then
-
-        case "$input" in
-            "P")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "p")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "Q")
-                echo "Exiting..."
-                exit
-                ;;
-            "q")
-                echo "Exiting..."
-                exit
-                ;;
-        esac
-
-    elif [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB2_STATUS" = "running" ] && [ "$IP4_EXTERNAL" != "OFFLINE" ] && [ "$IP4_EXTERNAL" != "" ]; then
-
-        case "$input" in
-            "P")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "p")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "Q")
-                echo "Exiting..."
-                exit
-                ;;
-            "q")
-                echo "Exiting..."
-                exit
-                ;;
-        esac
-
-    else
-
-        case "$input" in
-            "Q")
-                echo "Exiting..."
-                exit
-                ;;
-            "q")
-                echo "Exiting..."
-                exit
-                ;;
-        esac
-
-    fi
+            fi
+            ;;
+        "Q"|"q")
+            echo "Exiting..."
+            exit
+            ;;
+    esac
 
 # Any key press resets the auto_quit_counter
 if [ "${#input}" != 0 ]; then
