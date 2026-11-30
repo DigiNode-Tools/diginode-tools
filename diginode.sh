@@ -2597,6 +2597,50 @@ get_dgb_peer_counts() {
 }
 
 
+# A node's uptime and when it started: sets <prefix>_uptime (e.g. "8 days 18 hours 04 minutes 59 seconds"),
+# <prefix>_uptime_seconds, <prefix>_online_since and <prefix>_start_time.
+#
+# DigiByte Core counts its uptime in whole seconds from the moment it started, so its count ticks over at a different
+# point in each second from the Dashboard's clock - asking it every second could now and then show the same number twice
+# and then jump by two. Instead, the node is asked when it started (every 10 seconds, to notice a restart; a change of
+# 2 seconds or less is ignored, as its answer is rounded), and the uptime is worked out from the time on the Dashboard's
+# clock in this frame, so the two always tick together.
+#
+# Usage: get_dgb_node_uptime <dgb|dgb2> [-testnet]
+get_dgb_node_uptime() {
+    local prefix=$1; shift
+    local start_var="${prefix}_start_time" checked_var="${prefix}_start_checked"
+    local start=${!start_var} up new secs
+    if [ -z "$start" ] || [ $(( TIME_NOW_UNIX - ${!checked_var:-0} )) -ge 10 ]; then
+        up=$(dgb_cli "$@" uptime 2>/dev/null)
+        if [[ $up =~ ^[0-9]+$ ]]; then
+            new=$(( TIME_NOW_UNIX - up ))
+            if [ -z "$start" ] || [ $(( new - start )) -gt 2 ] || [ $(( start - new )) -gt 2 ]; then
+                start=$new
+            fi
+            printf -v "$checked_var" '%s' "$TIME_NOW_UNIX"
+        fi
+    fi
+    printf -v "$start_var" '%s' "$start"
+    if [ -z "$start" ]; then
+        printf -v "${prefix}_uptime" '%s' ""
+        printf -v "${prefix}_uptime_seconds" '%s' ""
+        printf -v "${prefix}_online_since" '%s' ""
+        return
+    fi
+    secs=$(( ${dash_shown_at:-$TIME_NOW_UNIX} - start ))
+    [ "$secs" -lt 0 ] && secs=0
+    printf -v "${prefix}_uptime_seconds" '%s' "$secs"
+    printf -v "${prefix}_uptime" '%d days %02d hours %02d minutes %02d seconds' \
+        $(( secs / 86400 )) $(( secs % 86400 / 3600 )) $(( secs % 3600 / 60 )) $(( secs % 60 ))
+    if [ -n "$EPOCHSECONDS" ]; then
+        TZ=UTC printf -v "${prefix}_online_since" '%(%H:%M %d %b %Y %Z)T' "$start"
+    else
+        printf -v "${prefix}_online_since" '%s' "$(date -ud "@$start" +"%H:%M %d %b %Y %Z")"
+    fi
+}
+
+
 # Get a node's onion (Tor) address into REPLY, without jq: the first .onion address in getnetworkinfo's localaddresses
 # (empty if it has none, or the node doesn't answer).
 #
@@ -3735,14 +3779,8 @@ if [ "$DGB_STATUS" = "running" ]; then
     fi
   fi
 
-  # Get primary DigiByted Node Uptime
-  dgb_uptime_seconds=$(dgb_cli uptime 2>/dev/null)
-  dgb_uptime=$(eval "echo $(date -ud "@$dgb_uptime_seconds" +'$((%s/3600/24)) days %H hours %M minutes %S seconds')")
-
-  # Calculate when it was first online
-  current_time=$(date -u +"%s")
-  dgb_start_time=$((current_time - dgb_uptime_seconds))
-  dgb_online_since=$(date -ud "@$dgb_start_time" +"%H:%M %d %b %Y %Z")
+  # Get primary DigiByted Node Uptime (and when it was first online)
+  get_dgb_node_uptime dgb
 
   # Show port warning if connections are less than or equal to 7
   # (one getnetworkinfo call gives the total and the in/out counts)
@@ -3899,14 +3937,8 @@ if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
         fi
       fi
 
-  # Get secondary DigiByted Node Uptime
-  dgb2_uptime_seconds=$(dgb_cli -testnet uptime 2>/dev/null)
-  dgb2_uptime=$(eval "echo $(date -ud "@$dgb2_uptime_seconds" +'$((%s/3600/24)) days %H hours %M minutes %S seconds')")
-
-  # Calculate when it was first online
-  current_time=$(date -u +"%s")
-  dgb2_start_time=$((current_time - dgb2_uptime_seconds))
-  dgb2_online_since=$(date -ud "@$dgb2_start_time" +"%H:%M %d %b %Y %Z")
+  # Get secondary DigiByted Node Uptime (and when it was first online)
+  get_dgb_node_uptime dgb2 -testnet
 
 # Show port warning if connections are less than or equal to 7
   # (one getnetworkinfo call gives the total and the in/out counts)
@@ -3927,6 +3959,10 @@ if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
   fi
 
 fi
+
+# A node that isn't running: forget when it started, so its uptime starts again from its next start
+[ "$DGB_STATUS" != "running" ] && dgb_start_time=""
+[ "$DGB2_STATUS" != "running" ] && dgb2_start_time=""
 
 # ------------------------------------------------------------------------------
 #    Run once every 10 seconds
