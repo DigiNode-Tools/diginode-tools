@@ -6326,7 +6326,10 @@ dash_show_now="NO"
 # away, shows what the key changed)
 if [ "$terminal_resized" = "no" ] && [ -z "$input" ]; then
     change_tip="yes"
-    echo "$output"
+    # Synchronized output: the terminal holds the frame until it has all of it, then shows it at once, so it is never
+    # seen half drawn (iTerm2, Windows Terminal, kitty, Ghostty, WezTerm, Alacritty...). Terminals without it ignore
+    # the two codes. Sent as one write with the frame.
+    printf '\e[?2026h%s\n\e[?2026l' "$output"
     dash_last_shown=$dash_shown_at
 fi
 
