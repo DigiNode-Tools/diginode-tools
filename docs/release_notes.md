@@ -1,6 +1,8 @@
 ## DigiNode Tools Release Notes
 
 ### DigiNode Tools - Unreleased
+- Improvement: **Faster DigiNode Dashboard** - DigiNode Dashboard now refreshes every second, as it was meant to. On a Raspberry Pi running a Dual Node, it took nearly 3 seconds to refresh, because of the way it read the information from your DigiByte nodes. Key presses are quicker to respond too.
+- Fix: **Free memory on DigiNode Dashboard** - The MEMORY USAGE row now shows how much memory is available. Before, it showed how much memory Linux was using as a cache, which is often a similar number, but not the same.
 
 ### DigiNode Tools v26.11.02 - 2026-11-17
 Intro: Monthly sponsors of DigiNode Tools can now join the Sponsors Preview, and get each new release two weeks before everyone else. This release also takes better care of your Raspberry Pi: it warns you if your Pi is short of power or getting too hot, can keep its bootloader up to date, and automatic security updates on Raspberry Pi OS now include the Linux kernel. Plus a tidier DigiNode Dashboard, which now also shows your operating system and when a new version of it is available.
