@@ -2155,122 +2155,105 @@ generate_node_uid() {
 # OLD VERSION_CODENAME
 
 # Lookup disk usage, and store in diginode.settings if present
+#
+# Usage: update_disk_usage [quick]
+#
+# 'quick' only checks the free space on the disks (df, fast) and keeps the sizes of the blockchain folders from last
+# time. Working those out (du) means reading every folder of the blockchain, which takes a while on a Raspberry Pi,
+# so DigiNode Dashboard checks the free space every 10 seconds but the folder sizes only once a minute.
+# Each df and du runs once, and diginode.settings is written once (it was 23 separate rewrites).
 update_disk_usage() {
 
-        # Update current disk usage variables
-        BOOT_DISKUSED_HR=$(df $USER_HOME -h --output=used | tail -n +2)
-        BOOT_DISKUSED_KB=$(df $USER_HOME --output=used | tail -n +2)
-        BOOT_DISKUSED_PERC=$(df $USER_HOME --output=pcent | tail -n +2)
-        BOOT_DISKFREE_HR=$(df $USER_HOME -h --si --output=avail | tail -n +2)
-        BOOT_DISKFREE_KB=$(df $USER_HOME --output=avail | tail -n +2)
+        local dgb_disk_size dgb_disk_avail_kb
 
-        # Update current data disk usage variables
-        DGB_DATA_TOTALDISK_KB=$(df $DGB_DATA_LOCATION | tail -1 | awk '{print $2}')
-        DGB_DATA_DISKUSED_HR=$(df $DGB_DATA_LOCATION -h --output=used | tail -n +2)
-        DGB_DATA_DISKUSED_KB=$(df $DGB_DATA_LOCATION --output=used | tail -n +2)
-        DGB_DATA_DISKUSED_PERC=$(df $DGB_DATA_LOCATION --output=pcent | tail -n +2)
-        DGB_DATA_DISKFREE_HR=$(df $DGB_DATA_LOCATION -h --si --output=avail | tail -n +2)
-        DGB_DATA_DISKFREE_KB=$(df $DGB_DATA_LOCATION --output=avail | tail -n +2)
+        # Free space on the disk holding the home folder (the boot disk): used / used % / free
+        { read -r _; read -r BOOT_DISKUSED_KB BOOT_DISKUSED_PERC BOOT_DISKFREE_KB; } < <(df -k --output=used,pcent,avail "$USER_HOME" 2>/dev/null)
+        { read -r _; read -r BOOT_DISKUSED_HR; } < <(df -h --output=used "$USER_HOME" 2>/dev/null)
+        { read -r _; read -r BOOT_DISKFREE_HR; } < <(df -h --si --output=avail "$USER_HOME" 2>/dev/null)
 
-        # DigiByte mainnet disk used
-        if [ -d "$DGB_DATA_LOCATION" ]; then
-            DGB_DATA_DISKUSED_MAIN_HR=$(du -sh --exclude=testnet4 --exclude=testnet26 --exclude=regtest --exclude=signet $DGB_DATA_LOCATION 2>/dev/null | awk '{print $1}')
-            DGB_DATA_DISKUSED_MAIN_KB=$(du -sk --exclude=testnet4 --exclude=testnet26 --exclude=regtest --exclude=signet $DGB_DATA_LOCATION 2>/dev/null | awk '{print $1}')
-            DGB_DATA_DISKUSED_MAIN_PERC=$(echo "scale=2; ($DGB_DATA_DISKUSED_MAIN_KB*100/$DGB_DATA_TOTALDISK_KB)" | bc)
-        else
-            DGB_DATA_DISKUSED_MAIN_HR=""
-            DGB_DATA_DISKUSED_MAIN_KB=""
-            DGB_DATA_DISKUSED_MAIN_PERC=""
-        fi
-
-        # DigiByte testnet disk used
-        if [ -d "$DGB_DATA_LOCATION/$DGB_TESTNET_DIR" ]; then
-            DGB_DATA_DISKUSED_TEST_HR=$(du -sh $DGB_DATA_LOCATION/$DGB_TESTNET_DIR 2>/dev/null | awk '{print $1}')
-            DGB_DATA_DISKUSED_TEST_KB=$(du -sk $DGB_DATA_LOCATION/$DGB_TESTNET_DIR 2>/dev/null | awk '{print $1}')
-            DGB_DATA_DISKUSED_TEST_PERC=$(echo "scale=2; ($DGB_DATA_DISKUSED_TEST_KB*100/$DGB_DATA_TOTALDISK_KB)" | bc)
-        else
-            DGB_DATA_DISKUSED_TEST_HR=""
-            DGB_DATA_DISKUSED_TEST_KB=""
-            DGB_DATA_DISKUSED_TEST_PERC=""
-        fi
-
-        # DigiByte regtest disk used
-        if [ -d "$DGB_DATA_LOCATION/regtest" ]; then
-            DGB_DATA_DISKUSED_REGTEST_HR=$(du -sh $DGB_DATA_LOCATION/regtest 2>/dev/null | awk '{print $1}')
-            DGB_DATA_DISKUSED_REGTEST_KB=$(du -sk $DGB_DATA_LOCATION/regtest 2>/dev/null | awk '{print $1}')
-            DGB_DATA_DISKUSED_REGTEST_PERC=$(echo "scale=2; ($DGB_DATA_DISKUSED_REGTEST_KB*100/$DGB_DATA_TOTALDISK_KB)" | bc)
-        else
-            DGB_DATA_DISKUSED_REGTEST_HR=""
-            DGB_DATA_DISKUSED_REGTEST_KB=""
-            DGB_DATA_DISKUSED_REGTEST_PERC=""
-        fi
-
-        # DigiByte signet disk used
-        if [ -d "$DGB_DATA_LOCATION/signet" ]; then
-            DGB_DATA_DISKUSED_SIGNET_HR=$(du -sh $DGB_DATA_LOCATION/signet 2>/dev/null | awk '{print $1}')
-            DGB_DATA_DISKUSED_SIGNET_KB=$(du -sk $DGB_DATA_LOCATION/signet 2>/dev/null | awk '{print $1}')
-            DGB_DATA_DISKUSED_SIGNET_PERC=$(echo "scale=2; ($DGB_DATA_DISKUSED_SIGNET_KB*100/$DGB_DATA_TOTALDISK_KB)" | bc)
-        else
-            DGB_DATA_DISKUSED_SIGNET_HR=""
-            DGB_DATA_DISKUSED_SIGNET_KB=""
-            DGB_DATA_DISKUSED_SIGNET_PERC=""
-        fi
-
-        # IPFS disk used
-        if [ -d "$IPFS_SETTINGS_LOCATION" ]; then
-            IPFS_DATA_DISKUSED_HR=$(du -sh $USER_HOME/.ipfs 2>/dev/null | awk '{print $1}')
-            IPFS_DATA_DISKUSED_KB=$(du -sk $USER_HOME/.ipfs 2>/dev/null | awk '{print $1}')
-            IPFS_DATA_DISKUSED_PERC=$(echo "scale=2; ($IPFS_DATA_DISKUSED_KB*100/$DGB_DATA_TOTALDISK_KB)" | bc)
-        else
-            IPFS_DATA_DISKUSED_HR=""
-            IPFS_DATA_DISKUSED_KB=""
-            IPFS_DATA_DISKUSED_PERC=""
-        fi
-
-        # Trim white space from disk variables
-        BOOT_DISKUSED_HR=$(echo -e " \t $BOOT_DISKUSED_HR \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-        BOOT_DISKUSED_KB=$(echo -e " \t $BOOT_DISKUSED_KB \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-        BOOT_DISKUSED_PERC=$(echo -e " \t $BOOT_DISKUSED_PERC \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-        BOOT_DISKFREE_HR=$(echo -e " \t $BOOT_DISKFREE_HR \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-        BOOT_DISKFREE_KB=$(echo -e " \t $BOOT_DISKFREE_KB \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-        DGB_DATA_DISKUSED_HR=$(echo -e " \t $DGB_DATA_DISKUSED_HR \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-        DGB_DATA_DISKUSED_KB=$(echo -e " \t $DGB_DATA_DISKUSED_KB \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-        DGB_DATA_DISKUSED_PERC=$(echo -e " \t $DGB_DATA_DISKUSED_PERC \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-        DGB_DATA_DISKFREE_HR=$(echo -e " \t $DGB_DATA_DISKFREE_HR \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-        DGB_DATA_DISKFREE_KB=$(echo -e " \t $DGB_DATA_DISKFREE_KB \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-
+        # Free space on the disk holding the DigiByte data
+        { read -r _; read -r DGB_DATA_TOTALDISK_KB DGB_DATA_DISKUSED_KB DGB_DATA_DISKUSED_PERC DGB_DATA_DISKFREE_KB; } < <(df -k --output=size,used,pcent,avail "$DGB_DATA_LOCATION" 2>/dev/null)
+        { read -r _; read -r DGB_DATA_DISKUSED_HR; } < <(df -h --output=used "$DGB_DATA_LOCATION" 2>/dev/null)
+        { read -r _; read -r DGB_DATA_DISKFREE_HR; } < <(df -h --si --output=avail "$DGB_DATA_LOCATION" 2>/dev/null)
 
         # Get clean percentage (no percentage symbol)
-        DGB_DATA_DISKUSED_PERC_CLEAN=$(echo -e " \t $DGB_DATA_DISKUSED_PERC \t " | cut -d'%' -f1)
+        DGB_DATA_DISKUSED_PERC_CLEAN=${DGB_DATA_DISKUSED_PERC%\%}
 
-        # Update diginode.settings file it it exists
+        local settings_updates=(
+            BOOT_DISKFREE_HR BOOT_DISKFREE_KB BOOT_DISKUSED_HR BOOT_DISKUSED_KB BOOT_DISKUSED_PERC
+            DGB_DATA_TOTALDISK_KB DGB_DATA_DISKFREE_HR DGB_DATA_DISKFREE_KB DGB_DATA_DISKUSED_HR DGB_DATA_DISKUSED_KB DGB_DATA_DISKUSED_PERC
+        )
+
+        if [ "$1" != "quick" ]; then
+
+            # Size of a folder: KB and human-readable (e.g. 45G, 687M - the same as du -h gives), with one du.
+            # Usage: dgnt_folder_size <PREFIX> <du arguments...>  - sets <PREFIX>_HR, _KB and _PERC (of the data disk)
+            dgnt_folder_size() {
+                local prefix=$1 kb=""
+                shift
+                read -r kb _ < <(du -sk "$@" 2>/dev/null)
+                if [ -n "$kb" ]; then
+                    printf -v "${prefix}_KB" '%s' "$kb"
+                    printf -v "${prefix}_HR" '%s' "$(numfmt --to=iec --round=up $((kb * 1024)))"
+                    printf -v "${prefix}_PERC" '%s' "$(awk -v k="$kb" -v t="$DGB_DATA_TOTALDISK_KB" 'BEGIN { if (t > 0) printf "%.2f", int(k * 100 * 100 / t) / 100 }')"
+                else
+                    printf -v "${prefix}_KB" '%s' ""
+                    printf -v "${prefix}_HR" '%s' ""
+                    printf -v "${prefix}_PERC" '%s' ""
+                fi
+            }
+
+            # DigiByte mainnet disk used
+            if [ -d "$DGB_DATA_LOCATION" ]; then
+                dgnt_folder_size DGB_DATA_DISKUSED_MAIN --exclude=testnet4 --exclude=testnet26 --exclude=regtest --exclude=signet $DGB_DATA_LOCATION
+            else
+                DGB_DATA_DISKUSED_MAIN_HR=""; DGB_DATA_DISKUSED_MAIN_KB=""; DGB_DATA_DISKUSED_MAIN_PERC=""
+            fi
+
+            # DigiByte testnet disk used
+            if [ -d "$DGB_DATA_LOCATION/$DGB_TESTNET_DIR" ]; then
+                dgnt_folder_size DGB_DATA_DISKUSED_TEST $DGB_DATA_LOCATION/$DGB_TESTNET_DIR
+            else
+                DGB_DATA_DISKUSED_TEST_HR=""; DGB_DATA_DISKUSED_TEST_KB=""; DGB_DATA_DISKUSED_TEST_PERC=""
+            fi
+
+            # DigiByte regtest disk used
+            if [ -d "$DGB_DATA_LOCATION/regtest" ]; then
+                dgnt_folder_size DGB_DATA_DISKUSED_REGTEST $DGB_DATA_LOCATION/regtest
+            else
+                DGB_DATA_DISKUSED_REGTEST_HR=""; DGB_DATA_DISKUSED_REGTEST_KB=""; DGB_DATA_DISKUSED_REGTEST_PERC=""
+            fi
+
+            # DigiByte signet disk used
+            if [ -d "$DGB_DATA_LOCATION/signet" ]; then
+                dgnt_folder_size DGB_DATA_DISKUSED_SIGNET $DGB_DATA_LOCATION/signet
+            else
+                DGB_DATA_DISKUSED_SIGNET_HR=""; DGB_DATA_DISKUSED_SIGNET_KB=""; DGB_DATA_DISKUSED_SIGNET_PERC=""
+            fi
+
+            # IPFS disk used
+            if [ -d "$IPFS_SETTINGS_LOCATION" ]; then
+                dgnt_folder_size IPFS_DATA_DISKUSED $USER_HOME/.ipfs
+            else
+                IPFS_DATA_DISKUSED_HR=""; IPFS_DATA_DISKUSED_KB=""; IPFS_DATA_DISKUSED_PERC=""
+            fi
+
+            settings_updates+=(
+                DGB_DATA_DISKUSED_MAIN_HR DGB_DATA_DISKUSED_MAIN_KB DGB_DATA_DISKUSED_MAIN_PERC
+                DGB_DATA_DISKUSED_TEST_HR DGB_DATA_DISKUSED_TEST_KB DGB_DATA_DISKUSED_TEST_PERC
+                DGB_DATA_DISKUSED_REGTEST_HR DGB_DATA_DISKUSED_REGTEST_KB DGB_DATA_DISKUSED_REGTEST_PERC
+                DGB_DATA_DISKUSED_SIGNET_HR DGB_DATA_DISKUSED_SIGNET_KB DGB_DATA_DISKUSED_SIGNET_PERC
+                IPFS_DATA_DISKUSED_HR IPFS_DATA_DISKUSED_KB IPFS_DATA_DISKUSED_PERC
+            )
+        fi
+
+        # Update diginode.settings file if it exists - all the values in one go
         if [ -f "$DGNT_SETTINGS_FILE" ]; then
-            sed -i -e "/^BOOT_DISKFREE_HR=/s|.*|BOOT_DISKFREE_HR=\"$BOOT_DISKFREE_HR\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^BOOT_DISKFREE_KB=/s|.*|BOOT_DISKFREE_KB=\"$BOOT_DISKFREE_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^BOOT_DISKUSED_HR=/s|.*|BOOT_DISKUSED_HR=\"$BOOT_DISKUSED_HR\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^BOOT_DISKUSED_KB=/s|.*|BOOT_DISKUSED_KB=\"$BOOT_DISKUSED_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^BOOT_DISKUSED_PERC=/s|.*|BOOT_DISKUSED_PERC=\"$BOOT_DISKUSED_PERC\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_TOTALDISK_KB=/s|.*|DGB_DATA_TOTALDISK_KB=\"$DGB_DATA_TOTALDISK_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKFREE_HR=/s|.*|DGB_DATA_DISKFREE_HR=\"$DGB_DATA_DISKFREE_HR\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKFREE_KB=/s|.*|DGB_DATA_DISKFREE_KB=\"$DGB_DATA_DISKFREE_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_HR=/s|.*|DGB_DATA_DISKUSED_HR=\"$DGB_DATA_DISKUSED_HR\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_KB=/s|.*|DGB_DATA_DISKUSED_KB=\"$DGB_DATA_DISKUSED_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_PERC=/s|.*|DGB_DATA_DISKUSED_PERC=\"$DGB_DATA_DISKUSED_PERC\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_MAIN_HR=/s|.*|DGB_DATA_DISKUSED_MAIN_HR=\"$DGB_DATA_DISKUSED_MAIN_HR\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_MAIN_KB=/s|.*|DGB_DATA_DISKUSED_MAIN_KB=\"$DGB_DATA_DISKUSED_MAIN_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_MAIN_PERC=/s|.*|DGB_DATA_DISKUSED_MAIN_PERC=\"$DGB_DATA_DISKUSED_MAIN_PERC\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_TEST_HR=/s|.*|DGB_DATA_DISKUSED_TEST_HR=\"$DGB_DATA_DISKUSED_TEST_HR\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_TEST_KB=/s|.*|DGB_DATA_DISKUSED_TEST_KB=\"$DGB_DATA_DISKUSED_TEST_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_TEST_PERC=/s|.*|DGB_DATA_DISKUSED_TEST_PERC=\"$DGB_DATA_DISKUSED_TEST_PERC\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_REGTEST_HR=/s|.*|DGB_DATA_DISKUSED_REGTEST_HR=\"$DGB_DATA_DISKUSED_REGTEST_HR\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_REGTEST_KB=/s|.*|DGB_DATA_DISKUSED_REGTEST_KB=\"$DGB_DATA_DISKUSED_REGTEST_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_REGTEST_PERC=/s|.*|DGB_DATA_DISKUSED_REGTEST_PERC=\"$DGB_DATA_DISKUSED_REGTEST_PERC\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_SIGNET_HR=/s|.*|DGB_DATA_DISKUSED_SIGNET_HR=\"$DGB_DATA_DISKUSED_SIGNET_HR\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_SIGNET_KB=/s|.*|DGB_DATA_DISKUSED_SIGNET_KB=\"$DGB_DATA_DISKUSED_SIGNET_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_SIGNET_PERC=/s|.*|DGB_DATA_DISKUSED_SIGNET_PERC=\"$DGB_DATA_DISKUSED_SIGNET_PERC\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^IPFS_DATA_DISKUSED_HR=/s|.*|IPFS_DATA_DISKUSED_HR=\"$IPFS_DATA_DISKUSED_HR\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^IPFS_DATA_DISKUSED_KB=/s|.*|IPFS_DATA_DISKUSED_KB=\"$IPFS_DATA_DISKUSED_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^IPFS_DATA_DISKUSED_PERC=/s|.*|IPFS_DATA_DISKUSED_PERC=\"$IPFS_DATA_DISKUSED_PERC\"|" $DGNT_SETTINGS_FILE
+            local sed_args=() name
+            for name in "${settings_updates[@]}"; do
+                sed_args+=(-e "/^${name}=/s|.*|${name}=\"${!name}\"|")
+            done
+            sed -i "${sed_args[@]}" $DGNT_SETTINGS_FILE
         fi
 
 }
@@ -13389,7 +13372,7 @@ fi
 dgb_cli() {
 
     local cli=($DGB_CLI $DGB_CLI_TIMEOUT)
-    if [ "$(id -u)" -eq 0 ] && [ "$USER_ACCOUNT" != "" ] && [ "$USER_ACCOUNT" != "root" ]; then
+    if [ "$EUID" -eq 0 ] && [ "$USER_ACCOUNT" != "" ] && [ "$USER_ACCOUNT" != "root" ]; then
         cli=(sudo -u "$USER_ACCOUNT" "${cli[@]}")
     fi
 
@@ -21747,30 +21730,27 @@ digifact_randomize() {
 
     if [[ -f $digifacts_file ]]; then
 
-        # Get all keys from the JSON file into a bash array
-        local keys=($(jq -r 'keys[]' "$digifacts_file"))
+        # Pick a random DigiFact (never the one shown last time) and read its title and content, all with one jq run -
+        # jq is slow to start on a Raspberry Pi, and this runs every minute while DigiNode Dashboard is open.
+        # The three values come back separated by the ASCII unit separator, so the content can contain anything else.
+        local picked random_key
+        picked=$(jq -j --argjson r "$RANDOM" --arg last "$last_digifact_key" '
+            (keys - [$last]) as $k
+            | if ($k | length) == 0 then empty
+              else $k[$r % ($k | length)] as $key
+                   | $key + "\u001f" + (.[$key].title // "" | tostring) + "\u001f" + (.[$key].content // "" | tostring)
+              end' "$digifacts_file" 2>/dev/null)
+        [ -z "$picked" ] && return
 
-        # Count the number of keys (digifacts) in the JSON file
-        local count=${#keys[@]}
-
-        # Generate a random number between 0 (inclusive) and the number of keys (exclusive)
-        local random_index=$(( RANDOM % count ))
-
-        # Fetch the key corresponding to the random index
-        local random_key="${keys[$random_index]}"
-
-        # Ensure the new random digifact doesn't match the previous one
-        while [ "$random_key" == "$last_digifact_key" ]; do
-            random_index=$(( RANDOM % count ))
-            random_key="${keys[$random_index]}"
-        done
+        random_key=${picked%%$'\x1f'*}
+        picked=${picked#*$'\x1f'}
 
         # Update the last shown digifact key
-        last_digifact_key="$random_key"  # changed from local to global to remember the last key
+        last_digifact_key="$random_key"  # global, to remember the last key
 
         # Update the global digifact_title and digifact_content variables
-        digifact_title=$(jq -r ".\"$random_key\".title" "$digifacts_file")
-        digifact_content=$(jq -r ".\"$random_key\".content" "$digifacts_file")
+        digifact_title=${picked%%$'\x1f'*}
+        digifact_content=${picked#*$'\x1f'}
 
         # Replace \n in string with <br> temporarily so it does not get interpreted prematurely
         digifact_content="${digifact_content//<br>/\\n}"

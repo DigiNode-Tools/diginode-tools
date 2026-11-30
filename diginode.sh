@@ -2681,9 +2681,12 @@ check_digibyte_update() {
 # Function to gather CPU stats in the background
 get_cpu_stats() {
     while true; do
-        stats=$(mpstat -P ALL 1 1 | awk '/Average:/ && $2 ~ /[0-9]/ {print $2, 100-$NF}')
+        # One awk works out every core's usage (rounded to a whole %); the rest is done in bash, so no programs are
+        # started for each core
+        stats=$(mpstat -P ALL 1 1 | awk '/Average:/ && $2 ~ /[0-9]/ {printf "%s %.0f\n", $2, 100-$NF}')
 
-        num_cores=$(echo "$stats" | wc -l)
+        num_cores=0
+        while IFS= read -r line; do [ -n "$line" ] && num_cores=$((num_cores + 1)); done <<< "$stats"
         split_point=$(( (num_cores + 1) / 2 ))
 
         cpu_usage_1=""
@@ -2691,12 +2694,11 @@ get_cpu_stats() {
         total_usage=0
         counter=1
 
-        while IFS= read -r line; do
-            core=$(echo "$line" | awk '{print $1}')
-            usage=$(echo "$line" | awk '{printf "%.0f", $2}')
+        while read -r core usage; do
+            [ -z "$core" ] && continue
             usage_length=${#usage}
-            
-            total_usage=$(echo "$total_usage + $usage" | bc)
+
+            total_usage=$((total_usage + usage))
 
             if [ "$counter" -le "$split_point" ]; then
                 if [ "$usage_length" -lt 2 ]; then  # Under 10%
@@ -2719,7 +2721,8 @@ get_cpu_stats() {
             counter=$((counter + 1))
         done <<< "$stats"
 
-        average_usage=$(echo "scale=0; $total_usage / $num_cores" | bc)
+        average_usage=0
+        [ "$num_cores" -gt 0 ] && average_usage=$((total_usage / num_cores))
 
         echo "$cpu_usage_1" > "$cpu1_file"
         echo "$cpu_usage_2" > "$cpu2_file"
@@ -3468,6 +3471,10 @@ status_loop() {
 
 while :
 do
+
+# When this refresh started (microseconds; bash 5 and later), so the wait at the end can be worked out
+loop_start_us=""
+[ -n "$EPOCHREALTIME" ] && loop_start_us=${EPOCHREALTIME//[.,]/}
 
 # Optional loop counter - useful for debugging
 # echo "Loop Count: $loopcounter"
@@ -4226,8 +4233,14 @@ if [ $TIME_DIF_10SEC -ge 10 ]; then
 
     fi
 
-    # Lookup disk usage, and store in diginode.settings if present
-    update_disk_usage
+    # Lookup disk usage, and store in diginode.settings if present. The free space is checked every 10 seconds (it
+    # matters while the blockchain is syncing); the blockchain folder sizes (du, slow) once a minute.
+    if [ $(( TIME_NOW_UNIX - ${disk_usage_full_at:-0} )) -ge 60 ]; then
+        disk_usage_full_at=$TIME_NOW_UNIX
+        update_disk_usage
+    else
+        update_disk_usage quick
+    fi
 
     # Query the DigiAsset Node console
     update_dga_console
@@ -4994,6 +5007,20 @@ pi_fit_col3() {
     fi
 }
 
+# How many characters a piece of Dashboard text takes up on screen, in REPLY: its length once escapes like \e[91m are
+# turned into colours, and the colour codes left out. Done in bash itself - the Dashboard draws every row every second,
+# and starting echo and sed for each column made each refresh about 0.4 seconds slower on a Raspberry Pi.
+#
+# Usage: dgnt_visible_length "<text>"
+dgnt_visible_length() {
+    local text
+    printf -v text '%b' "$1"
+    while [[ $text =~ ^(.*)$'\e'\[[0-9\;]*m(.*)$ ]]; do
+        text="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+    done
+    REPLY=${#text}
+}
+
 db_content_c1_c2_c3f() {
     local combined_col1_2_text="$1"
     local col3_text="$2"
@@ -5004,17 +5031,18 @@ db_content_c1_c2_c3f() {
     # Calculate width available for column three content
     col3_width=$(( term_width - combined_col1_2_width - right_border_width ))  # Width of column 3 fill area
 
-    # Strip ANSI color codes for calculation purposes
-    local stripped_col3_text=$(echo -e "$col3_text" | sed 's/\x1b\[[0-9;]*m//g')
-    local col3_text_length=${#stripped_col3_text}
+    # Length on screen, without the colour codes
+    dgnt_visible_length "$col3_text"
+    local col3_text_length=$REPLY
 
     local col3_padding=$(( col3_width - col3_text_length ))
 
-    # Constructing the row based on the described format
-    local full_row
-    full_row=$(printf "%-${combined_col1_2_width}s" "${combined_col1_2_text}")  # Combined Column 1 and 2 with added space (left-aligned)
-    full_row+=$(printf "%b%-${col3_padding}s" "$col3_text")  # Column 3 content (left-aligned) with spacer
-    full_row+=$(printf "$right_border")  # The right edge border with spaces
+    # Constructing the row based on the described format (printf -v: no subshells)
+    local full_row part
+    printf -v full_row "%-${combined_col1_2_width}s" "${combined_col1_2_text}"  # Combined Column 1 and 2 with added space (left-aligned)
+    printf -v part "%b%-${col3_padding}s" "$col3_text"  # Column 3 content (left-aligned) with spacer
+    full_row+=$part
+    full_row+=$right_border  # The right edge border with spaces
 
     # Print the row without it wrapping to the next line
     printf "%s\n" "$full_row"
@@ -5030,22 +5058,23 @@ db_content_c1_c2_c3f_c4() {
     # Calculate width for first two columns combined
     combined_col1_2_width=${#combined_col1_2_text} 
 
-    # Strip ANSI color codes for calculation purposes
-    local stripped_col3_text=$(echo -e "$col3_text" | sed 's/\x1b\[[0-9;]*m//g')
-    local col3_text_length=${#stripped_col3_text}
-
-    local stripped_col4_text=$(echo -e "$col4_text" | sed 's/\x1b\[[0-9;]*m//g')
-    local col4_text_length=${#stripped_col4_text}
+    # Lengths on screen, without the colour codes
+    dgnt_visible_length "$col3_text"
+    local col3_text_length=$REPLY
+    dgnt_visible_length "$col4_text"
+    local col4_text_length=$REPLY
 
     # Calculate width available for column three and four content
     local col3_4_width=$(( term_width - combined_col1_2_width - right_border_width - col4_text_length))
     local col3_padding=$(( col3_4_width - col3_text_length ))
 
-    # Constructing the row based on the described format
-    local full_row
-    full_row=$(printf "%-${combined_col1_2_width}s" "${combined_col1_2_text}")  # Combined Column 1 and 2 with added space (left-aligned)
-    full_row+=$(printf "%b%-${col3_padding}s" "$col3_text")  # Column 3 content (left-aligned) with spacer
-    full_row+=$(printf "%b%s" "$col4_text" "$right_border")  # Column 4 and The right edge border with spaces
+    # Constructing the row based on the described format (printf -v: no subshells)
+    local full_row part
+    printf -v full_row "%-${combined_col1_2_width}s" "${combined_col1_2_text}"  # Combined Column 1 and 2 with added space (left-aligned)
+    printf -v part "%b%-${col3_padding}s" "$col3_text"  # Column 3 content (left-aligned) with spacer
+    full_row+=$part
+    printf -v part "%b%s" "$col4_text" "$right_border"  # Column 4 and The right edge border with spaces
+    full_row+=$part
 
     # Print the row without it wrapping to the next line
     printf "%s\n" "$full_row"
@@ -5197,8 +5226,8 @@ center_quit_message() {
 
     for sentence in "${sentences[@]}"; do
         # Strip ANSI color codes for calculation purposes
-        stripped=$(echo -e "$sentence" | sed 's/\x1b\[[0-9;]*m//g')
-        sentence_len=${#stripped}
+        dgnt_visible_length "$sentence"
+        sentence_len=$REPLY
         if [ -n "$line" ] && [ $((line_len + 1 + sentence_len)) -gt "$term_width" ]; then
             output+="$(center_quit_line "$line" "$line_len")"$'\n'
             line=""
@@ -6245,8 +6274,24 @@ fi
 # Display the quit message on exit
 trap quit_message EXIT
 
-# sleep 1
-read -t 0.1 -s -n 1 input
+# Wait for a key press until the next whole second, so the Dashboard refreshes once a second and a key press is
+# answered straight away. If this refresh took a second or more, only check for a key, so it carries on straight away.
+# (Without EPOCHREALTIME, i.e. bash older than 5, it waits 0.1 seconds as before.)
+loop_wait="0.1"
+if [ -n "$loop_start_us" ] && [ -n "$EPOCHREALTIME" ]; then
+    loop_now_us=${EPOCHREALTIME//[.,]/}
+    if [ $(( loop_now_us - loop_start_us )) -ge 1000000 ]; then
+        loop_wait="0.01"
+    else
+        loop_wait_us=$(( 1000000 - 10#${loop_now_us: -6} ))
+        if [ "$loop_wait_us" -ge 1000000 ]; then
+            loop_wait="1"
+        else
+            printf -v loop_wait '0.%06d' "$loop_wait_us"
+        fi
+    fi
+fi
+read -t "$loop_wait" -s -n 1 input
 
     # N: show or hide the network section (IP and onion addresses), e.g. before taking a screenshot to share
     if [ "$input" = "n" ] || [ "$input" = "N" ]; then
