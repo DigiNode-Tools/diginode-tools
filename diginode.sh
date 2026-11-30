@@ -2706,7 +2706,7 @@ get_dgb_sync_value() {
     dgb_json_get "$info" headers;              headers=$REPLY
     dgb_json_get "$info" verificationprogress; progress=$REPLY
     dgb_json_get "$info" initialblockdownload; ibd=$REPLY
-    awk -v chain="$chain" -v blocks="$blocks" -v headers="$headers" -v network="${DGB_SYNC_NETWORK_HEIGHT:-0}" -v progress="$progress" -v ibd="$ibd" 'BEGIN {
+    awk -v chain="$chain" -v blocks="$blocks" -v headers="$headers" -v network="${DGB_SYNC_NETWORK_HEIGHT:-0}" -v showheaders="${DGB_SYNC_SHOW_HEADERS:-NO}" -v progress="$progress" -v ibd="$ibd" 'BEGIN {
         if (chain == "test") {
             if (ibd == "false") v = 1
             else {
@@ -2721,6 +2721,7 @@ get_dgb_sync_value() {
         }
         if ((chain == "main" || chain == "test") && ibd == "true" && v > 0.9999) v = 0.9999
         printf "%.8f", v
+        if (showheaders == "YES") printf " %d", headers + 0
     }'
 }
 
@@ -3749,14 +3750,17 @@ if [ "$DGB_STATUS" = "running" ] && [ "$dgb_hold" != "YES" ]; then
   # This will update the blockchain sync progress every second until it is fully synced
   if [ "$DGB_BLOCKSYNC_PROGRESS" = "notsynced" ] || [ "$DGB_BLOCKSYNC_PROGRESS" = "" ]; then
 
-    # The network's height from the peers (every 30 seconds while syncing - only used on testnet, see get_dgb_sync_value)
-    if [ "$DGB_NETWORK_CURRENT" = "TESTNET" ] && [ $(( SECONDS - ${dgb_network_height_at:--100} )) -ge 30 ]; then
+    # The network's height from the peers (every 30 seconds while syncing - for the headers stage of the sync, and on
+    # testnet for the progress too, see get_dgb_sync_value)
+    if [ $(( SECONDS - ${dgb_network_height_at:--100} )) -ge 30 ]; then
         dgb_network_height_at=$SECONDS
         DGB_NETWORK_HEIGHT=$(get_dgb_network_height)
     fi
 
     # Get the DigiByte Core sync progress (mainnet, testnet, regtest, signet)
-    DGB_BLOCKSYNC_VALUE_QUERY=$(DGB_SYNC_NETWORK_HEIGHT=$DGB_NETWORK_HEIGHT get_dgb_sync_value)
+    dgb_sync_out=$(DGB_SYNC_NETWORK_HEIGHT=$DGB_NETWORK_HEIGHT DGB_SYNC_SHOW_HEADERS=YES get_dgb_sync_value)
+    DGB_BLOCKSYNC_VALUE_QUERY=${dgb_sync_out%% *}
+    DGB_HEADERS=""; [[ "$dgb_sync_out" == *" "* ]] && DGB_HEADERS=${dgb_sync_out#* }
  
     # Is the returned value numerical?
     re='^[0-9]+([.][0-9]+)?$'
@@ -3934,7 +3938,9 @@ if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ] && [ "$dgb2_ho
         dgb2_network_height_at=$SECONDS
         DGB2_NETWORK_HEIGHT=$(get_dgb_network_height -testnet)
     fi
-    DGB2_BLOCKSYNC_VALUE_QUERY=$(DGB_SYNC_NETWORK_HEIGHT=$DGB2_NETWORK_HEIGHT get_dgb_sync_value -testnet)
+    dgb2_sync_out=$(DGB_SYNC_NETWORK_HEIGHT=$DGB2_NETWORK_HEIGHT DGB_SYNC_SHOW_HEADERS=YES get_dgb_sync_value -testnet)
+    DGB2_BLOCKSYNC_VALUE_QUERY=${dgb2_sync_out%% *}
+    DGB2_HEADERS=""; [[ "$dgb2_sync_out" == *" "* ]] && DGB2_HEADERS=${dgb2_sync_out#* }
  
     # Is the returned value numerical?
     re='^[0-9]+([.][0-9]+)?$'
@@ -5189,34 +5195,53 @@ temperature_bar() {
     REPLY="${colour}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( 10 - used ))}${dbcol_rst}"
 }
 
-# While a node is doing its initial sync, its BLOCK HEIGHT row becomes a SYNC PROGRESS row: a bar (rounded down, so it
-# is never full before the sync is), the percentage, and the block count (and blockchain size, if there is room) on the
-# right. The widest version that fits is used: a 40-block bar (one block per 2.5%) with the size; then 20 blocks (one
-# per 5%) with the size; then without the size; then 10 blocks (one per 10%); then no bar. Once synced, it is the
-# BLOCK HEIGHT row again. Returns 1 (and shows nothing) if the node is synced.
+# While a node is doing its initial sync, its BLOCK HEIGHT row shows how far it has got, in two stages:
+#  1. SYNC HEADERS - while the node is fetching the block headers (the block height hardly moves then): a bar for the
+#     headers received out of the network's height (as the node's peers report it).
+#  2. SYNC PROGRESS - once the headers are in and the blocks are being downloaded: a bar for the sync progress.
+# Each shows a bar (rounded down, so it is never full early), the percentage, and the count on the right (and the
+# blockchain size in stage 2, if there is room). The widest version that fits is used: a 40-block bar (one block per
+# 2.5%); then 20 blocks (one per 5%); then 10 (one per 10%); then no bar. Once synced, it is the BLOCK HEIGHT row again.
+# Returns 1 (and shows nothing) if the node is synced.
 #
 # Usage: display_sync_progress_row <sync % (e.g. "45.23 ")> <sync progress ("synced" or not)> <block count> <size>
+#                                  <headers> <network height>
 display_sync_progress_row() {
     [ "$2" = "synced" ] && return 1
     local perc=${1%% *}
     [[ "$perc" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
     local whole=${perc%%.*}
     [ "$whole" -ge 100 ] && return 1
-    # The % in hundredths (45.23 -> 4523), to work out the blocks exactly
-    local frac=${perc#*.}
-    [ "$frac" = "$perc" ] && frac=""
-    frac="${frac}00"; frac=${frac:0:2}
-    local hundredths=$(( whole * 100 + 10#$frac ))
-    local leftcol=" ║                ║  SYNC PROGRESS ║  "
+    local headers=${5:-0} network=${6:-0} leftcol rights hundredths
+    [[ "$headers" =~ ^[0-9]+$ ]] || headers=0
+    [[ "$network" =~ ^[0-9]+$ ]] || network=0
+
+    if [ "$network" -gt 0 ] && [ "$headers" -lt $(( network - 100 )) ]; then
+        # Stage 1: headers (the percentage worked out from the counts, to 2 decimal places)
+        hundredths=$(( headers * 10000 / network ))
+        printf -v perc '%d.%02d' $(( hundredths / 100 )) $(( hundredths % 100 ))
+        local headers_f network_f
+        printf -v headers_f "%'d" "$headers"; printf -v network_f "%'d" "$network"
+        leftcol=" ║                ║   SYNC HEADERS ║  "
+        rights=("40|$headers_f of $network_f Headers" "20|$headers_f of $network_f Headers" "20|$headers_f Headers" "10|$headers_f Headers" "0|$headers_f Headers")
+    else
+        # Stage 2: blocks (the % in hundredths, 45.23 -> 4523)
+        local frac=${perc#*.}
+        [ "$frac" = "$perc" ] && frac=""
+        frac="${frac}00"; frac=${frac:0:2}
+        hundredths=$(( whole * 100 + 10#$frac ))
+        leftcol=" ║                ║  SYNC PROGRESS ║  "
+        rights=("40|$3 Blocks | Size: ${4}b" "20|$3 Blocks | Size: ${4}b" "20|$3 Blocks" "10|$3 Blocks" "0|$3 Blocks")
+    fi
+
     local bar="■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■" try3 len3 len4 used
-    local tries=("40|$3 Blocks | Size: ${4}b" "20|$3 Blocks | Size: ${4}b" "20|$3 Blocks" "10|$3 Blocks" "0|$3 Blocks")
-    for try in "${tries[@]}"; do
+    for try in "${rights[@]}"; do
         local blocks=${try%%|*} right=${try#*|}
         used=$(( hundredths * blocks / 10000 ))
         if [ "$blocks" -gt 0 ]; then
             try3="${dbcol_bwht}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( blocks - used ))}${dbcol_rst}  ${perc} %"
         else
-            try3="Synced: ${perc} %"
+            try3="${perc} %"
         fi
         dgnt_visible_length "$try3"; len3=$REPLY
         dgnt_visible_length "[ $right ]"; len4=$REPLY
@@ -5640,7 +5665,7 @@ if [ "$DGB_STATUS" = "running" ]; then # Only display if primary DigiByte Node i
     esac
 
     # While syncing, a SYNC PROGRESS row with a bar; once synced, BLOCK HEIGHT
-    if ! display_sync_progress_row "$DGB_BLOCKSYNC_PERC" "$DGB_BLOCKSYNC_PROGRESS" "$DGB_BLOCKCOUNT_FORMATTED" "$DGB_BLOCKCHAIN_SIZE"; then
+    if ! display_sync_progress_row "$DGB_BLOCKSYNC_PERC" "$DGB_BLOCKSYNC_PROGRESS" "$DGB_BLOCKCOUNT_FORMATTED" "$DGB_BLOCKCHAIN_SIZE" "$DGB_HEADERS" "$DGB_NETWORK_HEIGHT"; then
         if [ $term_width -gt 90 ]; then 
             printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight_long}s %33s %-3s\n" "$DGB_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB_BLOCKSYNC_PERC% | Size: ${DGB_BLOCKCHAIN_SIZE}b ]" " ║ "
         else
@@ -5771,7 +5796,7 @@ if [ "$DGB_DUAL_NODE" = "YES" ]; then
         DGB2_BLOCKCHAIN_SIZE=$DGB_DATA_DISKUSED_TEST_HR
 
         # While syncing, a SYNC PROGRESS row with a bar; once synced, BLOCK HEIGHT
-        if ! display_sync_progress_row "$DGB2_BLOCKSYNC_PERC" "$DGB2_BLOCKSYNC_PROGRESS" "$DGB2_BLOCKCOUNT_FORMATTED" "$DGB2_BLOCKCHAIN_SIZE"; then
+        if ! display_sync_progress_row "$DGB2_BLOCKSYNC_PERC" "$DGB2_BLOCKSYNC_PROGRESS" "$DGB2_BLOCKCOUNT_FORMATTED" "$DGB2_BLOCKCHAIN_SIZE" "$DGB2_HEADERS" "$DGB2_NETWORK_HEIGHT"; then
             if [ $term_width -gt 90 ]; then 
                 printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight_long}s %33s %-3s\n" "$DGB2_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB2_BLOCKSYNC_PERC% | Size: ${DGB2_BLOCKCHAIN_SIZE}b ]" " ║ "
             else
