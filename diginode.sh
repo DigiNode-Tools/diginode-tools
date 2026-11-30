@@ -3601,6 +3601,23 @@ while read -r free_label free_total free_used free_free free_shared free_cache f
     esac
 done < <(free --mega -h)
 
+# Memory and swap used, in % (for the usage bars) - read from /proc/meminfo by bash itself, no program started.
+# Used memory = total - available, as free works it out.
+RAM_USED_PERC=""; SWAP_USED_PERC=""
+mi_mt=0; mi_ma=0; mi_st=0; mi_sf=0
+if [ -r /proc/meminfo ]; then
+    while read -r mi_key mi_val _; do
+        case "$mi_key" in
+            MemTotal:) mi_mt=$mi_val ;;
+            MemAvailable:) mi_ma=$mi_val ;;
+            SwapTotal:) mi_st=$mi_val ;;
+            SwapFree:) mi_sf=$mi_val ;;
+        esac
+    done < /proc/meminfo
+    [ "$mi_mt" -gt 0 ] && RAM_USED_PERC=$(( (mi_mt - mi_ma) * 100 / mi_mt ))
+    [ "$mi_st" -gt 0 ] && SWAP_USED_PERC=$(( (mi_st - mi_sf) * 100 / mi_st ))
+fi
+
 # Get current system temp
 temperature=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)
 
@@ -5093,6 +5110,50 @@ dgnt_visible_length() {
     REPLY=${#text}
 }
 
+# A usage bar for the DISK / MEMORY / SWAP USAGE rows, in REPLY: 10 blocks, one for each 10% (rounded to the nearest
+# 10%), filling from the left - used in white (red at 80% or more), free in dim grey. Empty if the % isn't known.
+#
+# Usage: usage_bar <percent>
+usage_bar() {
+    REPLY=""
+    [[ "$1" =~ ^[0-9]+$ ]] || return
+    local used=$(( ($1 + 5) / 10 ))
+    [ "$used" -gt 10 ] && used=10
+    local colour="$dbcol_bwht"
+    [ "$1" -ge 80 ] && colour="$dbcol_bred"
+    local bar_used="■■■■■■■■■■" bar_free="■■■■■■■■■■"
+    REPLY="${colour}${bar_used:0:used}${dbcol_rst}\e[90m${bar_free:0:$(( 10 - used ))}${dbcol_rst}"
+}
+
+# A temperature bar for the TEMPERATURE row (Raspberry Pi only), in REPLY: how close the Pi is to 80 °C, where it
+# slows itself down (Raspberry Pi 4 and 5) - a full bar is 80 °C, each block 8 °C. White normally, yellow from 70 °C,
+# red at 80 °C or more. Empty if the temperature isn't known.
+#
+# Usage: temperature_bar <°C>
+temperature_bar() {
+    REPLY=""
+    [[ "$1" =~ ^-?[0-9]+$ ]] || return
+    local used=$(( ($1 * 10 + 40) / 80 ))
+    [ "$used" -lt 0 ] && used=0
+    [ "$used" -gt 10 ] && used=10
+    local colour="$dbcol_bwht"
+    [ "$1" -ge 70 ] && colour="$dbcol_bylw"
+    [ "$1" -ge 80 ] && colour="$dbcol_bred"
+    local bar="■■■■■■■■■■"
+    REPLY="${colour}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( 10 - used ))}${dbcol_rst}"
+}
+
+# Does a DISK / MEMORY / SWAP USAGE row have room for a usage bar (10 blocks + 2 spaces), with at least one space
+# before its right-hand column?
+#
+# Usage: usage_bar_fits "<col 1+2 text>" "<col 3 text>" "<col 4 text>"
+usage_bar_fits() {
+    local len3 len4
+    dgnt_visible_length "$2"; len3=$REPLY
+    dgnt_visible_length "[ $3 ]"; len4=$REPLY
+    [ $(( term_width - ${#1} - right_border_width - len3 - len4 - 12 )) -ge 1 ]
+}
+
 db_content_c1_c2_c3f() {
     local combined_col1_2_text="$1"
     local col3_text="$2"
@@ -6085,47 +6146,61 @@ if [ "$OS_NAME" != "" ]; then
 fi
 
 
-# STATUS MONITOR DASHBOARD - SYSTEM - DISK USAGE
+# STATUS MONITOR DASHBOARD - SYSTEM - DISK USAGE / MEMORY USAGE / SWAP USAGE
 
-col_1_2_text="$sys_section_title     DISK USAGE ║  "
-
-if [ "$DGB_DATA_DISKUSED_PERC_CLEAN" -ge "80" ]; then # Display current disk usage percentage in red if it is 80% or over
-    col3_text="${DGB_DATA_DISKUSED_HR}b of ${DGB_DATA_DISKTOTAL_HR}b ( ${dbcol_bred}$DGB_DATA_DISKUSED_PERC${dbcol_rst} )"
-    col4_text="${DGB_DATA_DISKFREE_HR}b free"
-    db_content_c1_c2_c3f_c4 "$col_1_2_text" "$col3_text" "$col4_text"
+# The rows' text (the disk % is shown in red if it is 80% or over)
+disk_row_1_2="$sys_section_title     DISK USAGE ║  "
+if [ "$DGB_DATA_DISKUSED_PERC_CLEAN" -ge "80" ]; then
+    disk_row_3="${DGB_DATA_DISKUSED_HR}b of ${DGB_DATA_DISKTOTAL_HR}b ( ${dbcol_bred}$DGB_DATA_DISKUSED_PERC${dbcol_rst} )"
 else
-    col3_text="${DGB_DATA_DISKUSED_HR}b of ${DGB_DATA_DISKTOTAL_HR}b ( $DGB_DATA_DISKUSED_PERC )"
-    col4_text="${DGB_DATA_DISKFREE_HR}b free"
-    db_content_c1_c2_c3f_c4 "$col_1_2_text" "$col3_text" "$col4_text"
+    disk_row_3="${DGB_DATA_DISKUSED_HR}b of ${DGB_DATA_DISKTOTAL_HR}b ( $DGB_DATA_DISKUSED_PERC )"
+fi
+disk_row_4="${DGB_DATA_DISKFREE_HR}b free"
+
+mem_row_1_2=" ║                ║   MEMORY USAGE ║  "
+mem_row_3="${RAMUSED_HR}b of ${RAMTOTAL_HR}b"
+mem_row_4="${RAMAVAIL_HR}b free"
+
+swap_row_show="NO"
+if [ "$SWAPTOTAL_HR" != "0B" ] && [ "$SWAPTOTAL_HR" != "" ]; then # only display the swap file status if there is one, and the current value is above 0B
+    swap_row_show="YES"
+    swap_row_1_2=" ║                ║     SWAP USAGE ║  "
+    if [ "$SWAPUSED_HR" = "0B" ]; then # If swap used is 0B, drop the added b, used for Gb or Mb
+        swap_row_3="${SWAPUSED_HR} of ${SWAPTOTAL_HR}b"
+    else
+        swap_row_3="${SWAPUSED_HR}b of ${SWAPTOTAL_HR}b"
+    fi
+    swap_row_4="${SWAPAVAIL_HR}b free"
 fi
 
+# Usage bars at the start of each row - only if they fit on every row shown, so the rows show or hide them together
+usage_bars="YES"
+usage_bar_fits "$disk_row_1_2" "$disk_row_3" "$disk_row_4" || usage_bars="NO"
+usage_bar_fits "$mem_row_1_2" "$mem_row_3" "$mem_row_4" || usage_bars="NO"
+if [ "$swap_row_show" = "YES" ]; then
+    usage_bar_fits "$swap_row_1_2" "$swap_row_3" "$swap_row_4" || usage_bars="NO"
+fi
+# The TEMPERATURE row gets a bar too on a Raspberry Pi (its slow-down point is known), if the other rows have theirs
+temperature_bar_show="NO"
+if [ "$usage_bars" = "YES" ] && [ "$temperature" != "" ] && [[ "$MODEL" == *"Raspberry Pi"* ]]; then
+    temperature_bar_show="YES"
+fi
+if [ "$usage_bars" = "YES" ]; then
+    usage_bar "$DGB_DATA_DISKUSED_PERC_CLEAN"; [ -n "$REPLY" ] && disk_row_3="$REPLY  $disk_row_3"
+    usage_bar "$RAM_USED_PERC";                [ -n "$REPLY" ] && mem_row_3="$REPLY  $mem_row_3"
+    usage_bar "$SWAP_USED_PERC";               [ -n "$REPLY" ] && swap_row_3="$REPLY  $swap_row_3"
+fi
+
+db_content_c1_c2_c3f_c4 "$disk_row_1_2" "$disk_row_3" "$disk_row_4"
 echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
 
-
-# STATUS MONITOR DASHBOARD - SYSTEM - MEMORY USAGE
-
-col_1_2_text=" ║                ║   MEMORY USAGE ║  "
-col3_text="${RAMUSED_HR}b of ${RAMTOTAL_HR}b"
-col4_text="${RAMAVAIL_HR}b free"
-db_content_c1_c2_c3f_c4 "$col_1_2_text" "$col3_text" "$col4_text"
+db_content_c1_c2_c3f_c4 "$mem_row_1_2" "$mem_row_3" "$mem_row_4"
 echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
 
-
-# STATUS MONITOR DASHBOARD - SYSTEM - SWAP USAGE
-
-if [ "$SWAPTOTAL_HR" != "0B" ] && [ "$SWAPTOTAL_HR" != "" ]; then # only display the swap file status if there is one, and the current value is above 0B
-    col_1_2_text=" ║                ║     SWAP USAGE ║  "
-    if [ "$SWAPUSED_HR" = "0B" ]; then # If swap used is 0B, drop the added b, used for Gb or Mb
-        col3_text="${SWAPUSED_HR} of ${SWAPTOTAL_HR}b"
-        col4_text="${SWAPAVAIL_HR}b free"
-        db_content_c1_c2_c3f_c4 "$col_1_2_text" "$col3_text" "$col4_text"
-    else
-        col3_text="${SWAPUSED_HR}b of ${SWAPTOTAL_HR}b"
-        col4_text="${SWAPAVAIL_HR}b free"
-        db_content_c1_c2_c3f_c4 "$col_1_2_text" "$col3_text" "$col4_text"
-    fi  
-    echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"  
-fi 
+if [ "$swap_row_show" = "YES" ]; then
+    db_content_c1_c2_c3f_c4 "$swap_row_1_2" "$swap_row_3" "$swap_row_4"
+    echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
+fi
 
 
 # STATUS MONITOR DASHBOARD - SYSTEM - CPU USAGE (Only displays with 12 cores or less)
@@ -6179,12 +6254,18 @@ fi
 
 if [ "$temperature" != "" ]; then
     col_1_2_text=" ║                ║    TEMPERATURE ║  "
-    col3_text="$TEMP_C °C     $TEMP_F °F"
+    # With a temperature bar in front, the warning has 12 characters less room
+    temp_bar_text=""; temp_bar_width=0
+    if [ "$temperature_bar_show" = "YES" ]; then
+        temperature_bar "$TEMP_C"
+        if [ -n "$REPLY" ]; then temp_bar_text="$REPLY  "; temp_bar_width=12; fi
+    fi
+    col3_text="${temp_bar_text}$TEMP_C °C     $TEMP_F °F"
     # On a Raspberry Pi, say if it is too hot and slowing itself down (now in red, earlier in yellow)
     if [ "$PI_HEAT" = "now" ]; then
-        col3_text="${dbcol_bred}$TEMP_C °C     $TEMP_F °F     $(pi_fit_col3 "$col_1_2_text" 21 "Too hot: slowing down" "Too hot!")${dbcol_rst}"
+        col3_text="${temp_bar_text}${dbcol_bred}$TEMP_C °C     $TEMP_F °F     $(pi_fit_col3 "$col_1_2_text" $(( 21 + temp_bar_width )) "Too hot: slowing down" "Too hot!")${dbcol_rst}"
     elif [ "$PI_HEAT" = "earlier" ]; then
-        col3_text="$TEMP_C °C     $TEMP_F °F     ${dbcol_bylw}$(pi_fit_col3 "$col_1_2_text" 21 "Got too hot earlier" "Too hot earlier")${dbcol_rst}"
+        col3_text="${temp_bar_text}$TEMP_C °C     $TEMP_F °F     ${dbcol_bylw}$(pi_fit_col3 "$col_1_2_text" $(( 21 + temp_bar_width )) "Got too hot earlier" "Too hot earlier")${dbcol_rst}"
     fi
     db_content_c1_c2_c3f "$col_1_2_text" "$col3_text"
     echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
