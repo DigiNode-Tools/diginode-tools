@@ -5201,7 +5201,7 @@ temperature_bar() {
 # While a node is doing its initial sync, its BLOCK HEIGHT row shows how far it has got, in two stages:
 #  1. SYNC HEADERS - while the node is fetching the block headers (the block height hardly moves then): a bar for the
 #     headers received out of the network's height (as the node's peers report it).
-#  2. SYNC PROGRESS - once the headers are in and the blocks are being downloaded: a bar for the sync progress.
+#  2. SYNC BLOCKS - once the headers are in and the blocks are being downloaded: a bar for the sync progress.
 # Each shows a bar (rounded down, so it is never full early), the percentage, and the count on the right (and the
 # blockchain size in stage 2). The longest bar that fits with all of that is used: 100 blocks (one per 1%), 50 (2%),
 # 40 (2.5%), 25 (4%), 20 (5%) or 10 (10%); if even 10 doesn't fit, the size (or "of <network height>") is left out to
@@ -5236,7 +5236,7 @@ display_sync_progress_row() {
         [ "$frac" = "$perc" ] && frac=""
         frac="${frac}00"; frac=${frac:0:2}
         hundredths=$(( whole * 100 + 10#$frac ))
-        leftcol=" ║                ║  SYNC PROGRESS ║  "
+        leftcol=" ║                ║    SYNC BLOCKS ║  "
         rights=()
         for len in 100 50 40 25 20 10; do rights+=("$len|$3 Blocks | Size: ${4}b"); done
         rights+=("20|$3 Blocks" "10|$3 Blocks" "0|$3 Blocks")
@@ -5685,7 +5685,7 @@ if [ "$DGB_STATUS" = "running" ]; then # Only display if primary DigiByte Node i
         *) DGB_BLOCKCHAIN_SIZE="0Gb";;
     esac
 
-    # While syncing, a SYNC PROGRESS row with a bar; once synced, BLOCK HEIGHT
+    # While syncing, a SYNC HEADERS / SYNC BLOCKS row with a bar; once synced, BLOCK HEIGHT
     if ! display_sync_progress_row "$DGB_BLOCKSYNC_PERC" "$DGB_BLOCKSYNC_PROGRESS" "$DGB_BLOCKCOUNT_FORMATTED" "$DGB_BLOCKCHAIN_SIZE" "$DGB_HEADERS" "$DGB_NETWORK_HEIGHT"; then
         if [ $term_width -gt 90 ]; then 
             printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight_long}s %33s %-3s\n" "$DGB_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB_BLOCKSYNC_PERC% | Size: ${DGB_BLOCKCHAIN_SIZE}b ]" " ║ "
@@ -5816,7 +5816,7 @@ if [ "$DGB_DUAL_NODE" = "YES" ]; then
         # Store testnet blockchain size
         DGB2_BLOCKCHAIN_SIZE=$DGB_DATA_DISKUSED_TEST_HR
 
-        # While syncing, a SYNC PROGRESS row with a bar; once synced, BLOCK HEIGHT
+        # While syncing, a SYNC HEADERS / SYNC BLOCKS row with a bar; once synced, BLOCK HEIGHT
         if ! display_sync_progress_row "$DGB2_BLOCKSYNC_PERC" "$DGB2_BLOCKSYNC_PROGRESS" "$DGB2_BLOCKCOUNT_FORMATTED" "$DGB2_BLOCKCHAIN_SIZE" "$DGB2_HEADERS" "$DGB2_NETWORK_HEIGHT"; then
             if [ $term_width -gt 90 ]; then 
                 printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight_long}s %33s %-3s\n" "$DGB2_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB2_BLOCKSYNC_PERC% | Size: ${DGB2_BLOCKCHAIN_SIZE}b ]" " ║ "
