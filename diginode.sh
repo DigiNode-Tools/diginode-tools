@@ -3662,18 +3662,30 @@ if [ $DGB_STATUS != "not_detected" ]; then
 
     # Quick check that the node is answering. If it is running but too busy to answer in time (e.g. while syncing),
     # show that it is busy and don't ask it anything else this time round, so the Dashboard doesn't appear frozen.
+    #
+    # Grace period: while a node syncs it is often too busy to answer for a second or so. If it was answering before, keep
+    # showing its last figures (ask it nothing else this time) until it hasn't answered for 10 seconds in a row - only then
+    # show it as busy. Otherwise the screen flickers between the node's figures and "not responding".
     dgb_busy_now="NO"
+    dgb_hold="NO"
     if [ "$DGB_STATUS" = "running" ]; then
         dgb_probe=$($DGB_CLI $DGB_CLI_PROBE_TIMEOUT getblockcount 2>&1)
-        if [[ "$dgb_probe" == *"timeout reached"* ]]; then
-            dgb_busy_now="YES"
-            DGB_STATUS="startingup"
-            DGB_ERROR_MSG="Busy - waiting for it to respond..."
+        if [[ "$dgb_probe" =~ ^[0-9]+$ ]]; then
+            dgb_unanswered_since=""
+        else
+            [ -z "$dgb_unanswered_since" ] && dgb_unanswered_since=$SECONDS
+            if [ -n "$DGB_BLOCKCOUNT_LOCAL" ] && [ "$dgb_was_answering" = "YES" ] && [ $(( SECONDS - dgb_unanswered_since )) -lt 10 ]; then
+                dgb_hold="YES"
+            elif [[ "$dgb_probe" == *"timeout"* ]]; then
+                dgb_busy_now="YES"
+                DGB_STATUS="startingup"
+                DGB_ERROR_MSG="Busy - waiting for it to respond..."
+            fi
         fi
     fi
 
-    # If we think the blockchain is running, check the blockcount
-    if [ "$DGB_STATUS" = "running" ]; then
+    # If we think the blockchain is running, check the blockcount (not while holding its last figures, see above)
+    if [ "$DGB_STATUS" = "running" ] && [ "$dgb_hold" != "YES" ]; then
 
         # If the blockchain is not yet synced, get blockcount
         if [ "$DGB_BLOCKSYNC_PROGRESS" = "" ] || [ "$DGB_BLOCKSYNC_PROGRESS" = "notsynced" ]; then
@@ -3705,8 +3717,13 @@ if [ $DGB_STATUS != "not_detected" ]; then
 fi
 
 # THE REST OF THIS ONLY RUNS NOTE IF THE PRIMARY DIGIBYTE NODE IS RUNNING
+# (While holding its last figures, only the uptime moves on - worked out from its start time, without asking it.)
+if [ "$DGB_STATUS" = "running" ] && [ "$dgb_hold" = "YES" ]; then
+    dgb_start_checked=$TIME_NOW_UNIX
+    get_dgb_node_uptime dgb
+fi
 
-if [ "$DGB_STATUS" = "running" ]; then
+if [ "$DGB_STATUS" = "running" ] && [ "$dgb_hold" != "YES" ]; then
 
   # This will update the blockchain sync progress every second until it is fully synced
   if [ "$DGB_BLOCKSYNC_PROGRESS" = "notsynced" ] || [ "$DGB_BLOCKSYNC_PROGRESS" = "" ]; then
@@ -3818,18 +3835,30 @@ if [ $DGB2_STATUS != "not_detected" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
 
     # Quick check that the node is answering. If it is running but too busy to answer in time (e.g. while syncing),
     # show that it is busy and don't ask it anything else this time round, so the Dashboard doesn't appear frozen.
+    #
+    # Grace period: while a node syncs it is often too busy to answer for a second or so. If it was answering before, keep
+    # showing its last figures (ask it nothing else this time) until it hasn't answered for 10 seconds in a row - only then
+    # show it as busy. Otherwise the screen flickers between the node's figures and "not responding".
     dgb2_busy_now="NO"
+    dgb2_hold="NO"
     if [ "$DGB2_STATUS" = "running" ]; then
         dgb2_probe=$($DGB_CLI $DGB_CLI_PROBE_TIMEOUT -testnet getblockcount 2>&1)
-        if [[ "$dgb2_probe" == *"timeout reached"* ]]; then
-            dgb2_busy_now="YES"
-            DGB2_STATUS="startingup"
-            DGB2_ERROR_MSG="Busy - waiting for it to respond..."
+        if [[ "$dgb2_probe" =~ ^[0-9]+$ ]]; then
+            dgb2_unanswered_since=""
+        else
+            [ -z "$dgb2_unanswered_since" ] && dgb2_unanswered_since=$SECONDS
+            if [ -n "$DGB2_BLOCKCOUNT_LOCAL" ] && [ "$dgb2_was_answering" = "YES" ] && [ $(( SECONDS - dgb2_unanswered_since )) -lt 10 ]; then
+                dgb2_hold="YES"
+            elif [[ "$dgb2_probe" == *"timeout"* ]]; then
+                dgb2_busy_now="YES"
+                DGB2_STATUS="startingup"
+                DGB2_ERROR_MSG="Busy - waiting for it to respond..."
+            fi
         fi
     fi
 
-    # If we think the secondary blockchain is running, check the blockcount
-    if [ "$DGB2_STATUS" = "running" ]; then
+    # If we think the secondary blockchain is running, check the blockcount (not while holding its last figures, see above)
+    if [ "$DGB2_STATUS" = "running" ] && [ "$dgb2_hold" != "YES" ]; then
 
         # If the blockchain is not yet synced, get blockcount
         if [ "$DGB2_BLOCKSYNC_PROGRESS" = "" ] || [ "$DGB2_BLOCKSYNC_PROGRESS" = "notsynced" ]; then
@@ -3861,8 +3890,13 @@ if [ $DGB2_STATUS != "not_detected" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
 fi
 
 # THE REST OF THIS ONLY RUNS NOTE IF THE SECONDARY DIGIBYTE NODE IS RUNNING
+# (While holding its last figures, only the uptime moves on - worked out from its start time, without asking it.)
+if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ] && [ "$dgb2_hold" = "YES" ]; then
+    dgb2_start_checked=$TIME_NOW_UNIX
+    get_dgb_node_uptime dgb2 -testnet
+fi
 
-if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
+if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ] && [ "$dgb2_hold" != "YES" ]; then
 
   # This will update the blockchain sync progress every second until it is fully synced
   if [ "$DGB2_BLOCKSYNC_PROGRESS" = "notsynced" ] || [ "$DGB2_BLOCKSYNC_PROGRESS" = "" ]; then
@@ -3953,6 +3987,10 @@ if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
 
 fi
 
+# Was each node answering this time? (The grace period above only applies to a node that was answering before.)
+if [ "$DGB_STATUS" = "running" ] && [ "$dgb_hold" != "YES" ] && [ -n "$DGB_BLOCKCOUNT_LOCAL" ]; then dgb_was_answering="YES"; elif [ "$dgb_hold" != "YES" ]; then dgb_was_answering="NO"; fi
+if [ "$DGB2_STATUS" = "running" ] && [ "$dgb2_hold" != "YES" ] && [ -n "$DGB2_BLOCKCOUNT_LOCAL" ]; then dgb2_was_answering="YES"; elif [ "$dgb2_hold" != "YES" ]; then dgb2_was_answering="NO"; fi
+
 # A node that isn't running: forget when it started, so its uptime starts again from its next start
 [ "$DGB_STATUS" != "running" ] && dgb_start_time=""
 [ "$DGB2_STATUS" != "running" ] && dgb2_start_time=""
@@ -3964,7 +4002,7 @@ fi
 
 TIME_DIF_10SEC=$(($TIME_NOW_UNIX-$SAVED_TIME_10SEC))
 
-if [ $TIME_DIF_10SEC -ge 10 ]; then 
+if [ $TIME_DIF_10SEC -ge 10 ] && [ "$dgb_hold" != "YES" ] && [ "$dgb2_hold" != "YES" ]; then # (waits while a node is being held - see the grace period above)
 
     if [ "$STARTUP_LOOP" = true ]; then
         printf "%b Updating Status: 10 Second Loop...\\n" "${INFO}"
@@ -4355,7 +4393,7 @@ fi
 
 TIME_DIF_1MIN=$(($TIME_NOW_UNIX-$SAVED_TIME_1MIN))
 
-if [ $TIME_DIF_1MIN -ge 60 ]; then
+if [ $TIME_DIF_1MIN -ge 60 ] && [ "$dgb_hold" != "YES" ] && [ "$dgb2_hold" != "YES" ]; then # (waits while a node is being held)
 
     if [ "$STARTUP_LOOP" = true ]; then
     printf "%b Updating Status: 1 Minute Loop...\\n" "${INFO}"
@@ -4544,7 +4582,7 @@ fi
 
 TIME_DIF_15MIN=$(($TIME_NOW_UNIX-$SAVED_TIME_15MIN))
 
-if [ $TIME_DIF_15MIN -ge 900 ]; then
+if [ $TIME_DIF_15MIN -ge 900 ] && [ "$dgb_hold" != "YES" ] && [ "$dgb2_hold" != "YES" ]; then # (waits while a node is being held)
 
     if [ "$STARTUP_LOOP" = true ]; then
     printf "%b Updating Status: 15 Minute Loop...\\n" "${INFO}"
