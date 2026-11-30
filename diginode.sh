@@ -5157,21 +5157,36 @@ temperature_bar() {
     REPLY="${colour}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( 10 - used ))}${dbcol_rst}"
 }
 
-# A SYNC PROGRESS row, shown under BLOCK HEIGHT only while a node is doing its initial sync (gone once synced): a bar of
-# 20 blocks, one for each 5% (rounded down, so it is never full before the sync is), then the percentage.
+# While a node is doing its initial sync, its BLOCK HEIGHT row becomes a SYNC PROGRESS row: a bar (one block per 5%,
+# rounded down, so it is never full before the sync is), the percentage, and the block count (and blockchain size, if
+# there is room) on the right. If there isn't room, the size goes first, then the bar is halved (one block per 10%),
+# then left out. Once synced, it is the BLOCK HEIGHT row again. Returns 1 (and shows nothing) if the node is synced.
 #
-# Usage: display_sync_progress_row <sync % (e.g. "45.23 ")> <sync progress ("synced" or not)>
+# Usage: display_sync_progress_row <sync % (e.g. "45.23 ")> <sync progress ("synced" or not)> <block count> <size>
 display_sync_progress_row() {
-    [ "$2" = "synced" ] && return
+    [ "$2" = "synced" ] && return 1
     local perc=${1%% *}
-    [[ "$perc" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return
+    [[ "$perc" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
     local whole=${perc%%.*}
-    [ "$whole" -ge 100 ] && return
-    local used=$(( whole / 5 ))
-    local bar="■■■■■■■■■■■■■■■■■■■■"
-    echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
-    db_content_c1_c2_c3f " ║                ║  SYNC PROGRESS ║  " \
-        "${dbcol_bwht}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( 20 - used ))}${dbcol_rst}  ${perc} %"
+    [ "$whole" -ge 100 ] && return 1
+    local leftcol=" ║                ║  SYNC PROGRESS ║  "
+    local bar="■■■■■■■■■■■■■■■■■■■■" try3 try4 len3 len4 used
+    local tries=("20|$3 Blocks | Size: ${4}b" "20|$3 Blocks" "10|$3 Blocks" "0|$3 Blocks")
+    for try in "${tries[@]}"; do
+        local blocks=${try%%|*} right=${try#*|}
+        if [ "$blocks" -eq 20 ]; then used=$(( whole / 5 )); else used=$(( whole / 10 )); fi
+        if [ "$blocks" -gt 0 ]; then
+            try3="${dbcol_bwht}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( blocks - used ))}${dbcol_rst}  ${perc} %"
+        else
+            try3="Synced: ${perc} %"
+        fi
+        dgnt_visible_length "$try3"; len3=$REPLY
+        dgnt_visible_length "[ $right ]"; len4=$REPLY
+        if [ $(( term_width - ${#leftcol} - right_border_width - len3 - len4 )) -ge 1 ] || [ "$blocks" -eq 0 ]; then
+            db_content_c1_c2_c3f_c4 "$leftcol" "$try3" "$right"
+            return 0
+        fi
+    done
 }
 
 # Does a DISK / MEMORY / SWAP USAGE row have room for a usage bar (10 blocks + 2 spaces), with at least one space
@@ -5586,12 +5601,14 @@ if [ "$DGB_STATUS" = "running" ]; then # Only display if primary DigiByte Node i
         *) DGB_BLOCKCHAIN_SIZE="0Gb";;
     esac
 
-    if [ $term_width -gt 90 ]; then 
-        printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight_long}s %33s %-3s\n" "$DGB_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB_BLOCKSYNC_PERC% | Size: ${DGB_BLOCKCHAIN_SIZE}b ]" " ║ "
-    else
-        printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight}s %19s %-3s\n" "$DGB_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB_BLOCKSYNC_PERC% ]" " ║ "
+    # While syncing, a SYNC PROGRESS row with a bar; once synced, BLOCK HEIGHT
+    if ! display_sync_progress_row "$DGB_BLOCKSYNC_PERC" "$DGB_BLOCKSYNC_PROGRESS" "$DGB_BLOCKCOUNT_FORMATTED" "$DGB_BLOCKCHAIN_SIZE"; then
+        if [ $term_width -gt 90 ]; then 
+            printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight_long}s %33s %-3s\n" "$DGB_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB_BLOCKSYNC_PERC% | Size: ${DGB_BLOCKCHAIN_SIZE}b ]" " ║ "
+        else
+            printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight}s %19s %-3s\n" "$DGB_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB_BLOCKSYNC_PERC% ]" " ║ "
+        fi
     fi
-    display_sync_progress_row "$DGB_BLOCKSYNC_PERC" "$DGB_BLOCKSYNC_PROGRESS"
 
     if [[ ( "$SM_DISPLAY_MAINNET_MEMPOOL" = "YES" && "$DGB_NETWORK_CURRENT" = "MAINNET" ) || ( "$SM_DISPLAY_TESTNET_MEMPOOL" = "YES" && "$DGB_NETWORK_CURRENT" = "TESTNET" ) ]]; then
 
@@ -5715,12 +5732,14 @@ if [ "$DGB_DUAL_NODE" = "YES" ]; then
         # Store testnet blockchain size
         DGB2_BLOCKCHAIN_SIZE=$DGB_DATA_DISKUSED_TEST_HR
 
-        if [ $term_width -gt 90 ]; then 
-            printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight_long}s %33s %-3s\n" "$DGB2_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB2_BLOCKSYNC_PERC% | Size: ${DGB2_BLOCKCHAIN_SIZE}b ]" " ║ "
-        else
-            printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight}s %19s %-3s\n" "$DGB2_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB2_BLOCKSYNC_PERC% ]" " ║ "
+        # While syncing, a SYNC PROGRESS row with a bar; once synced, BLOCK HEIGHT
+        if ! display_sync_progress_row "$DGB2_BLOCKSYNC_PERC" "$DGB2_BLOCKSYNC_PROGRESS" "$DGB2_BLOCKCOUNT_FORMATTED" "$DGB2_BLOCKCHAIN_SIZE"; then
+            if [ $term_width -gt 90 ]; then 
+                printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight_long}s %33s %-3s\n" "$DGB2_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB2_BLOCKSYNC_PERC% | Size: ${DGB2_BLOCKCHAIN_SIZE}b ]" " ║ "
+            else
+                printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight}s %19s %-3s\n" "$DGB2_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB2_BLOCKSYNC_PERC% ]" " ║ "
+            fi
         fi
-        display_sync_progress_row "$DGB2_BLOCKSYNC_PERC" "$DGB2_BLOCKSYNC_PROGRESS"
 
 
         if [ "$SM_DISPLAY_TESTNET_MEMPOOL" = "YES" ] && [ "$DGB2_MEMPOOL_LOADED" = true ] && [ "$DGB2_BLOCKSYNC_PROGRESS" = "synced" ] && [ "$DGB2_MEMPOOL_DISPLAY_COUNTER" -lt "$SM_MEMPOOL_DISPLAY_TIMEOUT" ]; then
