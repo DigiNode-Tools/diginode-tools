@@ -5119,6 +5119,23 @@ temperature_bar() {
     REPLY="${colour}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( 10 - used ))}${dbcol_rst}"
 }
 
+# A SYNC PROGRESS row, shown under BLOCK HEIGHT only while a node is doing its initial sync (gone once synced): a bar of
+# 20 blocks, one for each 5% (rounded down, so it is never full before the sync is), then the percentage.
+#
+# Usage: display_sync_progress_row <sync % (e.g. "45.23 ")> <sync progress ("synced" or not)>
+display_sync_progress_row() {
+    [ "$2" = "synced" ] && return
+    local perc=${1%% *}
+    [[ "$perc" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return
+    local whole=${perc%%.*}
+    [ "$whole" -ge 100 ] && return
+    local used=$(( whole / 5 ))
+    local bar="■■■■■■■■■■■■■■■■■■■■"
+    echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
+    db_content_c1_c2_c3f " ║                ║  SYNC PROGRESS ║  " \
+        "${dbcol_bwht}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( 20 - used ))}${dbcol_rst}  ${perc} %"
+}
+
 # Does a DISK / MEMORY / SWAP USAGE row have room for a usage bar (10 blocks + 2 spaces), with at least one space
 # before its right-hand column?
 #
@@ -5536,6 +5553,7 @@ if [ "$DGB_STATUS" = "running" ]; then # Only display if primary DigiByte Node i
     else
         printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight}s %19s %-3s\n" "$DGB_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB_BLOCKSYNC_PERC% ]" " ║ "
     fi
+    display_sync_progress_row "$DGB_BLOCKSYNC_PERC" "$DGB_BLOCKSYNC_PROGRESS"
 
     if [[ ( "$SM_DISPLAY_MAINNET_MEMPOOL" = "YES" && "$DGB_NETWORK_CURRENT" = "MAINNET" ) || ( "$SM_DISPLAY_TESTNET_MEMPOOL" = "YES" && "$DGB_NETWORK_CURRENT" = "TESTNET" ) ]]; then
 
@@ -5664,6 +5682,7 @@ if [ "$DGB_DUAL_NODE" = "YES" ]; then
         else
             printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight}s %19s %-3s\n" "$DGB2_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB2_BLOCKSYNC_PERC% ]" " ║ "
         fi
+        display_sync_progress_row "$DGB2_BLOCKSYNC_PERC" "$DGB2_BLOCKSYNC_PROGRESS"
 
 
         if [ "$SM_DISPLAY_TESTNET_MEMPOOL" = "YES" ] && [ "$DGB2_MEMPOOL_LOADED" = true ] && [ "$DGB2_BLOCKSYNC_PROGRESS" = "synced" ] && [ "$DGB2_MEMPOOL_DISPLAY_COUNTER" -lt "$SM_MEMPOOL_DISPLAY_TIMEOUT" ]; then
