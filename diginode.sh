@@ -5917,9 +5917,10 @@ if [ "$DGA_STATUS" = "running" ] && [ "$DGA_CONSOLE_QUERY" != "" ]; then
 
 elif [ "$DGA_STATUS" = "stopped" ]; then
     printf " ║ DIGIASSET NODE ║         STATUS ║  " && printf "%-${col_width_dgb_status}s %-3s\n" "${txtbred}DigiAsset Node is not running.${txtrst}" " ║ "
-elif [ "$DGA_STATUS" = "not_detected" ] && [ "$SPONSOR_PREVIEW" = "YES" ]; then
-     # Sponsors aren't asked to sponsor (Olly 2026-11-11): no DigiAsset row at all. The line above is the divider that
-     # ends the section before (the same width), so go back up and draw the table's bottom edge over it.
+elif [ "$DGA_STATUS" = "not_detected" ]; then
+     # DigiAsset Core isn't supported yet, so there is no DigiAsset row (Olly 2026-11-30; until 2026-11-30 it asked people
+     # who aren't sponsors to sponsor DigiNode Tools to get it). The line above is the divider that ends the section
+     # before (the same width), so go back up and draw the table's bottom edge over it.
      # (Every DigiByte Node section ends with that divider; with any other status, show a plain row instead.)
      if [[ "$DGB_STATUS" =~ ^(running|stopped|not_detected|startingup)$ ]]; then
          printf '\e[1A' && echo "$sm_row_05"
@@ -5927,12 +5928,6 @@ elif [ "$DGA_STATUS" = "not_detected" ] && [ "$SPONSOR_PREVIEW" = "YES" ]; then
      else
          printf " ║ DIGIASSET NODE ║         STATUS ║  " && printf "%-${col_width_dgb_status_nocolor}s %-3s\n" "DigiAsset Core support is on its way." " ║ "
      fi
-elif [ "$DGA_STATUS" = "not_detected" ]; then
-#    printf " ║ DIGIASSET NODE ║         STATUS ║  " && printf "%-${col_width_dgb_status}s %-3s\n" "${txtbred}DigiAsset Node not detected.${txtrst}" " ║ "
-     printf " ║ DIGIASSET NODE ║         STATUS ║  " && printf "%-${col_width_dgb_status}s %-3s\n" "${txtbylw}Want DigiAsset Core? Please sponsor DigiNode Tools.${txtrst}" " ║ "
-     # Clickable link. The link codes take up no space on screen, so widen the column by their length to keep the border aligned.
-     dga_sponsor_link=$(printf '\e]8;;%s\a%s\e]8;;\a' "$DGNT_SPONSORS_URL" "$DGNT_SPONSORS_URL")
-     printf " ║                ║                ║  " && printf "%-$(( col_width_dgb_status_nocolor + ${#dga_sponsor_link} - ${#DGNT_SPONSORS_URL} ))s %-3s\n" "Sponsor: $dga_sponsor_link" " ║ "
 fi
 
 [ "$dga_row_hidden" = "yes" ] || echo "$sm_row_05" # "╚" "═" "╩" "═" "╩" "═" "╝"
