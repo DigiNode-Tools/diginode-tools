@@ -2671,6 +2671,20 @@ get_dgb_mempool() {
 }
 
 
+# The network's height (number of blocks), as the node's peers report it: the median of their starting heights, so one
+# wrong or dishonest peer can't change it. Prints nothing if no peer reports one.
+#
+# Usage: get_dgb_network_height [-testnet]
+get_dgb_network_height() {
+    dgb_cli "$@" getpeerinfo 2>/dev/null | awk -F: '/"startingheight"/ { h = $2 + 0; if (h > 0) v[n++] = h }
+        END {
+            if (n == 0) exit
+            for (i = 1; i < n; i++) { x = v[i]; j = i - 1; while (j >= 0 && v[j] > x) { v[j + 1] = v[j]; j-- } v[j + 1] = x }
+            print v[int(n / 2)]
+        }'
+}
+
+
 # Get a DigiByte node's sync progress as a value from 0 to 1, with 8 decimal places (empty if the node doesn't answer).
 #
 # Usage: get_dgb_sync_value [-testnet]
@@ -2681,6 +2695,9 @@ get_dgb_mempool() {
 # it has finished its initial block download. (printf turns very small values like 1.8e-07, seen at the start of a
 # sync, into a plain decimal.)
 get_dgb_sync_value() {
+    # DGB_SYNC_NETWORK_HEIGHT (optional, set by the caller): the network's height from the node's peers (see
+    # get_dgb_network_height). On testnet, while syncing, the progress is blocks / the higher of that and the headers -
+    # the node's headers are still arriving at the start of a sync, so on their own they make it look further on.
     local info chain blocks headers progress ibd
     info=$(dgb_cli "$@" getblockchaininfo 2>/dev/null)
     [ -z "$info" ] && return
@@ -2689,11 +2706,15 @@ get_dgb_sync_value() {
     dgb_json_get "$info" headers;              headers=$REPLY
     dgb_json_get "$info" verificationprogress; progress=$REPLY
     dgb_json_get "$info" initialblockdownload; ibd=$REPLY
-    awk -v chain="$chain" -v blocks="$blocks" -v headers="$headers" -v progress="$progress" -v ibd="$ibd" 'BEGIN {
+    awk -v chain="$chain" -v blocks="$blocks" -v headers="$headers" -v network="${DGB_SYNC_NETWORK_HEIGHT:-0}" -v progress="$progress" -v ibd="$ibd" 'BEGIN {
         if (chain == "test") {
             if (ibd == "false") v = 1
-            else if (headers + 0 > 0) v = (blocks + 0) / (headers + 0)
-            else v = 0
+            else {
+                target = headers + 0
+                if (network + 0 > target) target = network + 0
+                if (target > 0) v = (blocks + 0) / target
+                else v = 0
+            }
         } else {
             if (progress == "") exit
             v = progress + 0
@@ -3728,8 +3749,14 @@ if [ "$DGB_STATUS" = "running" ] && [ "$dgb_hold" != "YES" ]; then
   # This will update the blockchain sync progress every second until it is fully synced
   if [ "$DGB_BLOCKSYNC_PROGRESS" = "notsynced" ] || [ "$DGB_BLOCKSYNC_PROGRESS" = "" ]; then
 
+    # The network's height from the peers (every 30 seconds while syncing - only used on testnet, see get_dgb_sync_value)
+    if [ "$DGB_NETWORK_CURRENT" = "TESTNET" ] && [ $(( SECONDS - ${dgb_network_height_at:--100} )) -ge 30 ]; then
+        dgb_network_height_at=$SECONDS
+        DGB_NETWORK_HEIGHT=$(get_dgb_network_height)
+    fi
+
     # Get the DigiByte Core sync progress (mainnet, testnet, regtest, signet)
-    DGB_BLOCKSYNC_VALUE_QUERY=$(get_dgb_sync_value)
+    DGB_BLOCKSYNC_VALUE_QUERY=$(DGB_SYNC_NETWORK_HEIGHT=$DGB_NETWORK_HEIGHT get_dgb_sync_value)
  
     # Is the returned value numerical?
     re='^[0-9]+([.][0-9]+)?$'
@@ -3902,7 +3929,12 @@ if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ] && [ "$dgb2_ho
   if [ "$DGB2_BLOCKSYNC_PROGRESS" = "notsynced" ] || [ "$DGB2_BLOCKSYNC_PROGRESS" = "" ]; then
 
     # Get the testnet sync progress
-    DGB2_BLOCKSYNC_VALUE_QUERY=$(get_dgb_sync_value -testnet)
+    # The network's height from the peers (every 30 seconds while syncing - see get_dgb_sync_value)
+    if [ $(( SECONDS - ${dgb2_network_height_at:--100} )) -ge 30 ]; then
+        dgb2_network_height_at=$SECONDS
+        DGB2_NETWORK_HEIGHT=$(get_dgb_network_height -testnet)
+    fi
+    DGB2_BLOCKSYNC_VALUE_QUERY=$(DGB_SYNC_NETWORK_HEIGHT=$DGB2_NETWORK_HEIGHT get_dgb_sync_value -testnet)
  
     # Is the returned value numerical?
     re='^[0-9]+([.][0-9]+)?$'
@@ -4412,7 +4444,7 @@ if [ $TIME_DIF_1MIN -ge 60 ] && [ "$dgb_hold" != "YES" ] && [ "$dgb2_hold" != "Y
         if [ "$DGB_BLOCKSYNC_PROGRESS" = "synced" ]; then
 
             # Get the DigiByte Core sync progress (mainnet, testnet, regtest, signet)
-            DGB_BLOCKSYNC_VALUE_QUERY=$(get_dgb_sync_value)
+            DGB_BLOCKSYNC_VALUE_QUERY=$(DGB_SYNC_NETWORK_HEIGHT=$DGB_NETWORK_HEIGHT get_dgb_sync_value)
          
             # Is the returned value numerical?
             re='^[0-9]+([.][0-9]+)?$'
@@ -4469,7 +4501,7 @@ if [ $TIME_DIF_1MIN -ge 60 ] && [ "$dgb_hold" != "YES" ] && [ "$dgb2_hold" != "Y
         if [ "$DGB2_BLOCKSYNC_PROGRESS" = "synced" ]; then
 
             # Lookup the sync progress value from debug.log for testnet
-            DGB2_BLOCKSYNC_VALUE_QUERY=$(get_dgb_sync_value -testnet)
+            DGB2_BLOCKSYNC_VALUE_QUERY=$(DGB_SYNC_NETWORK_HEIGHT=$DGB2_NETWORK_HEIGHT get_dgb_sync_value -testnet)
          
             # Is the returned value numerical?
             re='^[0-9]+([.][0-9]+)?$'
