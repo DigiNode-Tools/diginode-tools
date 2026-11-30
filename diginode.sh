@@ -6203,27 +6203,34 @@ if [ "$usage_bars" = "YES" ]; then
 fi
 
 cpu_heights="▁▂▃▄▅▆▇█"
-cpu_core_count=0; cpu_core_blocks=""
+cpu_core_count=0; cpu_core_blocks=""; cpu_core_blocks_tight=""
 for cpu_core_usage in $cpu_core_usages; do
     [[ "$cpu_core_usage" =~ ^[0-9]+$ ]] || continue
     cpu_core_count=$(( cpu_core_count + 1 ))
     cpu_level=$(( (cpu_core_usage * 7 + 50) / 100 ))
     [ "$cpu_level" -gt 7 ] && cpu_level=7
     if [ "$cpu_core_usage" -ge 95 ]; then
-        cpu_core_blocks+="${dbcol_bred}${cpu_heights:cpu_level:1}${dbcol_rst}"
+        cpu_core_block="${dbcol_bred}${cpu_heights:cpu_level:1}${dbcol_rst}"
     else
-        cpu_core_blocks+="${cpu_heights:cpu_level:1}"
+        cpu_core_block="${cpu_heights:cpu_level:1}"
     fi
+    # Two versions: with a gap between the cores (preferred), and without (if the gaps don't fit)
+    [ -n "$cpu_core_blocks" ] && cpu_core_blocks+=" "
+    cpu_core_blocks+="$cpu_core_block"
+    cpu_core_blocks_tight+="$cpu_core_block"
 done
 [ "$cpu_core_count" -eq 0 ] && cpu_core_count=${cpu_cores:-0}
 if [ "$cpu_core_count" -eq 1 ]; then cpu_col4="1 core"; else cpu_col4="$cpu_core_count cores"; fi
 if [ -n "$cpu_core_blocks" ]; then
-    # Room for the height blocks (at least one space between the two columns)?
+    # Room for the height blocks (at least one space between the two columns)? Try with gaps, then without.
     dgnt_visible_length "$cpu_col3"; cpu_len3=$REPLY
-    dgnt_visible_length "[ $cpu_col4 $cpu_core_blocks ]"; cpu_len4=$REPLY
-    if [ $(( term_width - ${#cpu_leftcol} - right_border_width - cpu_len3 - cpu_len4 )) -ge 1 ]; then
-        cpu_col4="$cpu_col4 $cpu_core_blocks"
-    fi
+    for cpu_try in "$cpu_core_blocks" "$cpu_core_blocks_tight"; do
+        dgnt_visible_length "[ $cpu_col4 $cpu_try ]"; cpu_len4=$REPLY
+        if [ $(( term_width - ${#cpu_leftcol} - right_border_width - cpu_len3 - cpu_len4 )) -ge 1 ]; then
+            cpu_col4="$cpu_col4 $cpu_try"
+            break
+        fi
+    done
 fi
 
 if [ "$cpu_core_count" -gt 0 ]; then
