@@ -3481,8 +3481,19 @@ get_dgnt_local_version() {
 
 status_loop() {
 
+# If the SSH connection drops (hang-up) or the Dashboard is told to stop, exit properly - quit_message (the EXIT trap)
+# then stops the CPU usage job and tidies up - rather than carrying on with no terminal.
+trap 'exit 129' HUP
+trap 'exit 143' TERM
+
 while :
 do
+
+# The terminal has gone (e.g. the SSH connection dropped without a hang-up reaching us): stop, rather than keep running
+# in the background with nobody watching. (Opening /dev/tty fails once the terminal has gone; no program is started.)
+if ! { true > /dev/tty; } 2>/dev/null; then
+    exit 129
+fi
 
 
 # Optional loop counter - useful for debugging
