@@ -5157,10 +5157,11 @@ temperature_bar() {
     REPLY="${colour}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( 10 - used ))}${dbcol_rst}"
 }
 
-# While a node is doing its initial sync, its BLOCK HEIGHT row becomes a SYNC PROGRESS row: a bar (one block per 5%,
-# rounded down, so it is never full before the sync is), the percentage, and the block count (and blockchain size, if
-# there is room) on the right. If there isn't room, the size goes first, then the bar is halved (one block per 10%),
-# then left out. Once synced, it is the BLOCK HEIGHT row again. Returns 1 (and shows nothing) if the node is synced.
+# While a node is doing its initial sync, its BLOCK HEIGHT row becomes a SYNC PROGRESS row: a bar (rounded down, so it
+# is never full before the sync is), the percentage, and the block count (and blockchain size, if there is room) on the
+# right. The widest version that fits is used: a 40-block bar (one block per 2.5%) with the size; then 20 blocks (one
+# per 5%) with the size; then without the size; then 10 blocks (one per 10%); then no bar. Once synced, it is the
+# BLOCK HEIGHT row again. Returns 1 (and shows nothing) if the node is synced.
 #
 # Usage: display_sync_progress_row <sync % (e.g. "45.23 ")> <sync progress ("synced" or not)> <block count> <size>
 display_sync_progress_row() {
@@ -5169,12 +5170,17 @@ display_sync_progress_row() {
     [[ "$perc" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
     local whole=${perc%%.*}
     [ "$whole" -ge 100 ] && return 1
+    # The % in hundredths (45.23 -> 4523), to work out the blocks exactly
+    local frac=${perc#*.}
+    [ "$frac" = "$perc" ] && frac=""
+    frac="${frac}00"; frac=${frac:0:2}
+    local hundredths=$(( whole * 100 + 10#$frac ))
     local leftcol=" ║                ║  SYNC PROGRESS ║  "
-    local bar="■■■■■■■■■■■■■■■■■■■■" try3 try4 len3 len4 used
-    local tries=("20|$3 Blocks | Size: ${4}b" "20|$3 Blocks" "10|$3 Blocks" "0|$3 Blocks")
+    local bar="■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■" try3 len3 len4 used
+    local tries=("40|$3 Blocks | Size: ${4}b" "20|$3 Blocks | Size: ${4}b" "20|$3 Blocks" "10|$3 Blocks" "0|$3 Blocks")
     for try in "${tries[@]}"; do
         local blocks=${try%%|*} right=${try#*|}
-        if [ "$blocks" -eq 20 ]; then used=$(( whole / 5 )); else used=$(( whole / 10 )); fi
+        used=$(( hundredths * blocks / 10000 ))
         if [ "$blocks" -gt 0 ]; then
             try3="${dbcol_bwht}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( blocks - used ))}${dbcol_rst}  ${perc} %"
         else
