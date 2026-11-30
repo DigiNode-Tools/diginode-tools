@@ -2211,7 +2211,7 @@ install_required_pkgs() {
 quit_message() {
 
     kill $bg_cpu_stats_pid
-    rm -f "$cpu1_file" "$cpu2_file" "$avg_file"
+    rm -f "$cpu1_file" "$avg_file"
 
     tput rmcup   # Restore the previous screen
     stty echo    # Ensure character echoing is turned on
@@ -2735,55 +2735,32 @@ check_digibyte_update() {
 }
 
 # Function to gather CPU stats in the background
+# Background job, started by the Dashboard: measures each core's usage over one second, again and again, so the CPU USAGE
+# row has a fresh figure every second. It stops by itself as soon as the Dashboard is no longer running ($$ is the
+# Dashboard's own process; kill -0 only checks it exists, and is part of bash), so it can never be left behind.
 get_cpu_stats() {
-    while true; do
+    local dashboard_pid=$$
+    while kill -0 "$dashboard_pid" 2>/dev/null; do
         # One awk works out every core's usage (rounded to a whole %); the rest is done in bash, so no programs are
         # started for each core
         stats=$(mpstat -P ALL 1 1 | awk '/Average:/ && $2 ~ /[0-9]/ {printf "%s %.0f\n", $2, 100-$NF}')
 
+        # Each core's usage as a list (e.g. "25 35 26 33") and the average across all cores
         num_cores=0
-        while IFS= read -r line; do [ -n "$line" ] && num_cores=$((num_cores + 1)); done <<< "$stats"
-        split_point=$(( (num_cores + 1) / 2 ))
-
-        cpu_usage_1=""
-        cpu_usage_2=""
         total_usage=0
-        counter=1
-
+        core_usages=""
         while read -r core usage; do
             [ -z "$core" ] && continue
-            usage_length=${#usage}
-
+            num_cores=$((num_cores + 1))
             total_usage=$((total_usage + usage))
-
-            if [ "$counter" -le "$split_point" ]; then
-                if [ "$usage_length" -lt 2 ]; then  # Under 10%
-                    cpu_usage_1+="#${core}: ${usage}%    "
-                elif [ "$usage_length" -lt 3 ]; then  # 10% to 99%
-                    cpu_usage_1+="#${core}: ${usage}%   "
-                else
-                    cpu_usage_1+="#${core}: ${usage}%  " # Exactly 100%
-                fi
-            else
-                if [ "$usage_length" -lt 2 ]; then  # Under 10%
-                    cpu_usage_2+="#${core}: ${usage}%    "
-                elif [ "$usage_length" -lt 3 ]; then  # 10% to 99%
-                    cpu_usage_2+="#${core}: ${usage}%   "
-                else
-                    cpu_usage_2+="#${core}: ${usage}%  " # Exactly 100%
-                fi
-            fi
-
-            counter=$((counter + 1))
+            core_usages+="${usage} "
         done <<< "$stats"
 
         average_usage=0
         [ "$num_cores" -gt 0 ] && average_usage=$((total_usage / num_cores))
 
-        echo "$cpu_usage_1" > "$cpu1_file"
-        echo "$cpu_usage_2" > "$cpu2_file"
+        echo "${core_usages% }" > "$cpu1_file"
         echo "$average_usage" > "$avg_file"
-        sleep 0.95
     done
 }
 
@@ -3448,7 +3425,6 @@ pre_loop() {
 
     # Paths for temporary files to store CPU usage values
     cpu1_file=$(mktemp)
-    cpu2_file=$(mktemp)
     avg_file=$(mktemp)
 
     # Start the get_cpu_stats function in the background
@@ -6203,50 +6179,63 @@ if [ "$swap_row_show" = "YES" ]; then
 fi
 
 
-# STATUS MONITOR DASHBOARD - SYSTEM - CPU USAGE (Only displays with 12 cores or less)
+# STATUS MONITOR DASHBOARD - SYSTEM - CPU USAGE
 
-# If the cpu_cores value is unset, set the cpucores to 13 so they don't show
-if [ -z "$cpu_cores" ]; then
-    cpu_cores=13
+# Left: the total across all cores (with a bar, like the rows above). Right: the number of cores, and a small height
+# block for each core showing how busy it is (red when a core is at 95% or more - flat out). If there isn't room for
+# the height blocks, just the number of cores is shown.
+# (The values are worked out every 2 seconds by a background job and read from its files - read is part of bash, so
+# no program is started.)
+average_cpu_usage=""; cpu_core_usages=""
+[ -n "$avg_file" ] && read -r average_cpu_usage < "$avg_file" 2>/dev/null
+[ -n "$cpu1_file" ] && read -r cpu_core_usages < "$cpu1_file" 2>/dev/null
+[[ "$average_cpu_usage" =~ ^[0-9]+$ ]] || average_cpu_usage=0
+
+cpu_leftcol=" ║                ║      CPU USAGE ║  "
+if [ "$average_cpu_usage" -ge 80 ]; then
+    cpu_col3="${dbcol_bred}${average_cpu_usage}%${dbcol_rst}"
+else
+    cpu_col3="${average_cpu_usage}%"
+fi
+if [ "$usage_bars" = "YES" ]; then
+    usage_bar "$average_cpu_usage"
+    [ -n "$REPLY" ] && cpu_col3="$REPLY  $cpu_col3"
 fi
 
-if [ "$cpu_cores" -le 12 ]; then
-
-    average_cpu_usage=90
-
-    # Read CPU values from the temporary files (these are updated by a background process)
-    cpu_usage_1=$(cat "$cpu1_file")
-    cpu_usage_2=$(cat "$cpu2_file")
-    average_cpu_usage=$(cat "$avg_file")
-
-    # Setup CPU display array
-    cpu_leftcol=" ║                ║      CPU USAGE ║  "
-    cpu_leftcol2=" ║                ║                ║  "
-    cpu_one_line="$cpu_usage_1$cpu_usage_2"
-    cpu_one_line_width=${#cpu_one_line}
-    cpu_one_line_l1="$cpu_usage_1"
-    cpu_one_line_l2="$cpu_usage_2"
-    # Set to zero if there is no value to avoid launch error
-    if [ "$average_cpu_usage" = "" ]; then
-        average_cpu_usage="0"
-    fi
-    if [ "$average_cpu_usage" -ge 80 ]; then
-        cpu_total_perc="Total: ${dbcol_bred}${average_cpu_usage}%${dbcol_rst}"
+cpu_heights="▁▂▃▄▅▆▇█"
+cpu_core_count=0; cpu_core_blocks=""; cpu_core_blocks_tight=""
+for cpu_core_usage in $cpu_core_usages; do
+    [[ "$cpu_core_usage" =~ ^[0-9]+$ ]] || continue
+    cpu_core_count=$(( cpu_core_count + 1 ))
+    cpu_level=$(( (cpu_core_usage * 7 + 50) / 100 ))
+    [ "$cpu_level" -gt 7 ] && cpu_level=7
+    if [ "$cpu_core_usage" -ge 95 ]; then
+        cpu_core_block="${dbcol_bred}${cpu_heights:cpu_level:1}${dbcol_rst}"
     else
-        cpu_total_perc="Total: ${average_cpu_usage}%"
+        cpu_core_block="${cpu_heights:cpu_level:1}"
     fi
-    cpu_total_perc_width=${#cpu_total_perc}
+    # Two versions: with a gap between the cores (preferred), and without (if the gaps don't fit)
+    [ -n "$cpu_core_blocks" ] && cpu_core_blocks+=" "
+    cpu_core_blocks+="$cpu_core_block"
+    cpu_core_blocks_tight+="$cpu_core_block"
+done
+[ "$cpu_core_count" -eq 0 ] && cpu_core_count=${cpu_cores:-0}
+if [ "$cpu_core_count" -eq 1 ]; then cpu_col4="1 core"; else cpu_col4="$cpu_core_count cores"; fi
+if [ -n "$cpu_core_blocks" ]; then
+    # Room for the height blocks (at least one space between the two columns)? Try with gaps, then without.
+    dgnt_visible_length "$cpu_col3"; cpu_len3=$REPLY
+    for cpu_try in "$cpu_core_blocks" "$cpu_core_blocks_tight"; do
+        dgnt_visible_length "[ $cpu_col4 $cpu_try ]"; cpu_len4=$REPLY
+        if [ $(( term_width - ${#cpu_leftcol} - right_border_width - cpu_len3 - cpu_len4 )) -ge 1 ]; then
+            cpu_col4="$cpu_col4 $cpu_try"
+            break
+        fi
+    done
+fi
 
-    # Display first IP6 part
-    if [ $term_width -gt $(( cpu_one_line_width + combined_col1_2_width + cpu_total_perc_width + right_border_width )) ]; then
-        db_content_c1_c2_c3f_c4 "$cpu_leftcol" "$cpu_one_line" "$cpu_total_perc"
-    else
-        db_content_c1_c2_c3f_c4 "$cpu_leftcol" "$cpu_one_line_l1" "$cpu_total_perc"
-        db_content_c1_c2_c3f "$cpu_leftcol2" "$cpu_one_line_l2"
-    fi
-
+if [ "$cpu_core_count" -gt 0 ]; then
+    db_content_c1_c2_c3f_c4 "$cpu_leftcol" "$cpu_col3" "$cpu_col4"
     echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
-
 fi
 
 
