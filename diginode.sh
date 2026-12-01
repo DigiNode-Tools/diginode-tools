@@ -6980,8 +6980,143 @@ done
 }
 
 
+# Fireworks over the port test results when every port test passes (from the P key). A few rockets rise from the
+# bottom of the window and burst into rings of sparks that spread, fall and fade. About 4 seconds; any key stops it.
+# $1 = the port tester's output (recorded while it ran): every frame redraws it in place, line by line, then draws
+# the sparks on top, so the results stay readable and nothing blanks between frames. Positions and speeds are in hundredths of a cell, so it is all whole-number bash arithmetic (no bc, no
+# subshells per frame). A terminal cell is about twice as tall as it is wide, so sideways speeds are doubled to make
+# the bursts round. Skipped in a small window, or when UI_FIREWORKS is NO in diginode.settings.
+dgnt_fireworks() {
+    [ "$UI_FIREWORKS" = "NO" ] && return
+    local cols=${COLUMNS:-0} rows=${LINES:-0}
+    cols=$(tput cols 2>/dev/null || echo "$cols"); rows=$(tput lines 2>/dev/null || echo "$rows")
+    if [ "${cols:-0}" -lt 50 ] || [ "${rows:-0}" -lt 18 ]; then return; fi
+
+    # The results as they are on screen: what follows the port tester's clear, only the lines that fit (as when the
+    # output scrolled), each line cleared to its end so last frame's sparks go
+    local bg=$1 line
+    bg=${bg##*$'\e[2J'}
+    bg=${bg##*$'\e[3J'}
+    local -a bglines=()
+    mapfile -t bglines <<< "$bg"
+    [ ${#bglines[@]} -gt $(( rows - 1 )) ] && bglines=("${bglines[@]: -$(( rows - 1 ))}")
+    bg=$'\e[H'
+    for line in "${bglines[@]}"; do bg+="${line}"$'\e[0m\e[K\n'; done
+    bg+=$'\e[J'
+
+    # 16 directions round a circle (cos and sin x 100)
+    local -a cosv=(100 92 71 38 0 -38 -71 -92 -100 -92 -71 -38 0 38 71 92)
+    local -a sinv=(0 38 71 92 100 92 71 38 0 -38 -71 -92 -100 -92 -71 -38)
+    local -a palette=(91 92 93 94 95 96)
+
+    # Rockets: column, height (x100), the height it bursts at (x100), colour, the frame it is launched, state (0 waiting,
+    # 1 rising, 2 burst). One rocket per 28 columns, 2 to 5, spread across the window in a random order.
+    local nr=$(( cols / 28 )); [ $nr -lt 2 ] && nr=2; [ $nr -gt 5 ] && nr=5
+    local -a rx=() ry=() rt=() rc=() rl=() rs=() slots=()
+    local i j k s
+    for (( i=0; i<nr; i++ )); do slots+=("$i"); done
+    for (( i=nr-1; i>0; i-- )); do j=$(( RANDOM % (i+1) )); k=${slots[i]}; slots[i]=${slots[j]}; slots[j]=$k; done
+    local c0=$(( RANDOM % 6 ))
+    for (( i=0; i<nr; i++ )); do
+        rx[i]=$(( (slots[i] * 2 + 1) * cols / (nr * 2) + RANDOM % 7 - 3 ))
+        ry[i]=$(( (rows - 2) * 100 ))
+        rt[i]=$(( (rows / 6 + RANDOM % (rows / 3 + 1)) * 100 ))
+        rc[i]=${palette[(c0 + i) % 6]}
+        rl[i]=$(( i * 9 + RANDOM % 4 ))
+        rs[i]=0
+    done
+
+    # Sparks: x, y, speeds (all x100), frames left to live, colour
+    local -a px=() py=() vx=() vy=() pl=() pc=()
+    local np=0
+
+    local frame=0 maxframes=95 now ch col row live key rising waiting
+    printf '\e[?25l'
+    while [ $frame -lt $maxframes ]; do
+        now=""
+        rising=0
+
+        # Rockets: rise (slowing a little near the top), leave a short trail, then burst into two rings of sparks
+        for (( i=0; i<nr; i++ )); do
+            if [ ${rs[i]} -eq 0 ] && [ $frame -ge ${rl[i]} ]; then rs[i]=1; fi
+            [ ${rs[i]} -eq 1 ] || continue
+            rising=1
+            s=$(( (ry[i] - rt[i]) / 8 + 40 )); [ $s -gt 130 ] && s=130
+            ry[i]=$(( ry[i] - s ))
+            row=$(( ry[i] / 100 + 1 )); col=${rx[i]}
+            now+="\e[${row};${col}H\e[1;97m|\e[$(( row + 1 ));${col}H\e[0;33m'\e[$(( row + 2 ));${col}H\e[2;33m."
+            if [ ${ry[i]} -le ${rt[i]} ]; then
+                rs[i]=2
+                for (( k=0; k<16; k++ )); do
+                    px[np]=$(( (rx[i] - 1) * 100 + 50 )); py[np]=${ry[i]}
+                    s=$(( 85 + RANDOM % 30 )); vx[np]=$(( cosv[k] * 125 * s / 10000 )); vy[np]=$(( sinv[k] * 62 * s / 10000 ))
+                    pl[np]=$(( 24 + RANDOM % 8 )); pc[np]=${rc[i]}; np=$(( np + 1 ))
+                    px[np]=$(( (rx[i] - 1) * 100 + 50 )); py[np]=${ry[i]}
+                    s=$(( 80 + RANDOM % 40 )); vx[np]=$(( cosv[k] * 70 * s / 10000 )); vy[np]=$(( sinv[k] * 35 * s / 10000 ))
+                    pl[np]=$(( 18 + RANDOM % 8 )); pc[np]=97; np=$(( np + 1 ))
+                done
+            fi
+        done
+
+        # Sparks: move, slow down, fall, and fade from * to + to · to .
+        live=0
+        for (( k=0; k<np; k++ )); do
+            [ ${pl[k]} -gt 0 ] || continue
+            live=1
+            px[k]=$(( px[k] + vx[k] )); py[k]=$(( py[k] + vy[k] ))
+            vx[k]=$(( vx[k] * 90 / 100 )); vy[k]=$(( vy[k] * 90 / 100 + 4 ))
+            pl[k]=$(( pl[k] - 1 ))
+            col=$(( px[k] / 100 + 1 )); row=$(( py[k] / 100 + 1 ))
+            if [ $col -lt 1 ] || [ $col -gt $cols ] || [ $row -lt 1 ] || [ $row -ge $rows ]; then continue; fi
+            if   [ ${pl[k]} -gt 16 ]; then ch="\e[1;${pc[k]}m*"
+            elif [ ${pl[k]} -gt 9 ];  then ch="\e[0;${pc[k]}m+"
+            elif [ ${pl[k]} -gt 4 ];  then ch="\e[0;${pc[k]}m·"
+            else ch="\e[2;${pc[k]}m."
+            fi
+            now+="\e[${row};${col}H${ch}"
+        done
+
+        # The results, then this frame's rockets and sparks on top
+        printf '\e[?2026h%s%b\e[0m\e[?2026l' "$bg" "$now"
+
+        frame=$(( frame + 1 ))
+        # Stop once every rocket has burst and every spark has faded
+        if [ $frame -gt 10 ] && [ $rising -eq 0 ] && [ $live -eq 0 ]; then
+            waiting=0; for (( i=0; i<nr; i++ )); do [ ${rs[i]} -eq 0 ] && waiting=1; done
+            [ $waiting -eq 0 ] && break
+        fi
+        if read -t 0.05 -n 1 -s -r key; then break; fi
+    done
+    # Leave the results as they were
+    printf '\e[?2026h%s\e[?2026l' "$bg"
+}
+
+# True when this port test found every DigiByte node's port open: at least one passed just now, none failed or hit an
+# error, and no node still has a test waiting (e.g. one that was skipped because it was still starting up)
+dgnt_ports_all_open() {
+    local s any=no
+    for s in "$DGB_MAINNET_PORT_FWD_STATUS" "$DGB_TESTNET_PORT_FWD_STATUS" "$IPFS_PORT_FWD_STATUS_NOW"; do
+        case "$s" in
+            OPEN) any=yes;;
+            "") ;;
+            *) return 1;;
+        esac
+    done
+    [ "$any" = "yes" ] || return 1
+    if [ -n "$DGB_MAINNET_STATUS" ] && [ "$DGB_MAINNET_PORT_TEST_ENABLED" = "YES" ]; then return 1; fi
+    if [ -n "$DGB_TESTNET_STATUS" ] && [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ]; then return 1; fi
+    return 0
+}
+
 # This will run the port test
 port_test() {
+
+# Record what the port tester shows, so fireworks can be drawn over the results if every port is open
+port_test_log=$(mktemp 2>/dev/null)
+if [ -n "$port_test_log" ]; then
+    exec 5>&1
+    exec > >(tee "$port_test_log")
+fi
 
 clear -x
 
@@ -7046,6 +7181,7 @@ PORT_TEST_DATE=$(date +%s)
 
 
 # Reset DigiByte mainnet node port test variables
+IPFS_PORT_FWD_STATUS_NOW=""
 DGB_MAINNET_PORT_TEST_QUERY_CMD=""
 DGB_MAINNET_PORT_FWD_STATUS=""
 DGB_MAINNET_PORT_TEST_ID=""
@@ -7773,6 +7909,7 @@ if [ "$DGA_STATUS" = "running" ] && [ "$IPFS_PORT_TEST_ENABLED" = "YES" ]; then
             IPFS_PORT_TEST_ENABLED="YES"
             sed -i -e "/^IPFS_PORT_TEST_ENABLED=/s|.*|IPFS_PORT_TEST_ENABLED=\"$IPFS_PORT_TEST_ENABLED\"|" $DGNT_SETTINGS_FILE
             IPFS_PORT_FWD_STATUS="CLOSED"
+            IPFS_PORT_FWD_STATUS_NOW="CLOSED"
             sed -i -e "/^IPFS_PORT_FWD_STATUS=/s|.*|IPFS_PORT_FWD_STATUS=\"$IPFS_PORT_FWD_STATUS\"|" $DGNT_SETTINGS_FILE
             IPFS_PORT_TEST_PASS_DATE=""
             sed -i -e "/^IPFS_PORT_TEST_PASS_DATE=/s|.*|IPFS_PORT_TEST_PASS_DATE=|" $DGNT_SETTINGS_FILE
@@ -7809,6 +7946,17 @@ fi
 
 echo ""
 echo ""
+
+# Stop recording (and give tee a moment to finish), then celebrate if every port is open
+if [ -n "$port_test_log" ]; then
+    exec 1>&5 5>&-
+    sleep 0.2
+    if dgnt_ports_all_open && [ -s "$port_test_log" ]; then
+        sleep 1
+        dgnt_fireworks "$(< "$port_test_log")"
+    fi
+    rm -f "$port_test_log"
+fi
 
 read -t 60 -n 1 -s -r -p "            < Press any key to return to the dashboard. >"
 
