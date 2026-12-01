@@ -7028,8 +7028,8 @@ dgnt_fireworks() {
         [ ${bt[i]} -gt $lastburst ] && lastburst=${bt[i]}
     done
 
-    # Sparks and confetti: x, y, speeds (all x100), frames left to live (confetti: -1, until it falls off the bottom),
-    # colour, and the confetti's character
+    # Sparks and confetti: x, y, speeds (all x100), frames left to live, colour, and the confetti's character (empty
+    # for a spark)
     local -a px=() py=() vx=() vy=() pl=() pc=() pch=()
     local np=0 first=0 spawn=$(( cols / 100 + 1 ))
 
@@ -7058,28 +7058,32 @@ dgnt_fireworks() {
             for (( k=0; k<spawn; k++ )); do
                 px[np]=$(( RANDOM % cols * 100 )); py[np]=0
                 vx[np]=$(( RANDOM % 41 - 20 )); vy[np]=$(( 60 + RANDOM % 40 ))
-                pl[np]=-1; pc[np]=${palette[RANDOM % 6]}; pch[np]=${confetti[RANDOM % 6]}; np=$(( np + 1 ))
+                pl[np]=$(( 22 + RANDOM % 16 )); pc[np]=${palette[RANDOM % 6]}; pch[np]=${confetti[RANDOM % 6]}; np=$(( np + 1 ))
             done
         fi
 
-        # Move everything. Sparks slow down, fall and fade from * to + to · to .; confetti drifts down, swaying.
+        # Move everything. Sparks slow down, fall and fade from * to + to · to .; confetti drifts down, swaying, and fades
+        # out on the way.
         # (Sparks and confetti that have gone are skipped: "first" is the oldest one still going.)
         live=0
         while (( first < np && pl[first] == 0 )); do (( first++ )); done
         for (( k=first; k<np; k++ )); do
             (( pl[k] != 0 )) || continue
-            (( px[k] += vx[k], py[k] += vy[k] ))
-            if (( pl[k] < 0 )); then
+            (( px[k] += vx[k], py[k] += vy[k], pl[k]-- ))
+            if [ -n "${pch[k]}" ]; then
                 (( vx[k] += RANDOM % 11 - 5, vx[k] > 30 ? vx[k] = 30 : 0, vx[k] < -30 ? vx[k] = -30 : 0 ))
-                (( py[k] / 100 + 1 >= rows )) && { pl[k]=0; continue; }
             else
-                (( vx[k] = vx[k] * 90 / 100, vy[k] = vy[k] * 90 / 100 + 4, pl[k]-- ))
+                (( vx[k] = vx[k] * 90 / 100, vy[k] = vy[k] * 90 / 100 + 4 ))
             fi
             live=1
             (( col = px[k] / 100 + 1, row = py[k] / 100 + 1 ))
             (( col < 1 || col > cols || row < 1 || row >= rows )) && continue
-            if   [ -n "${pch[k]}" ]; then ch="\e[1;${pc[k]}m${pch[k]}"
-            elif (( pl[k] > 16 ));   then ch="\e[1;${pc[k]}m*"
+            if [ -n "${pch[k]}" ]; then
+                if   (( pl[k] > 14 )); then ch="\e[1;${pc[k]}m${pch[k]}"
+                elif (( pl[k] > 6 ));  then ch="\e[0;${pc[k]}m${pch[k]}"
+                else ch="\e[2;${pc[k]}m${pch[k]}"
+                fi
+            elif (( pl[k] > 16 )); then ch="\e[1;${pc[k]}m*"
             elif (( pl[k] > 9 ));    then ch="\e[0;${pc[k]}m+"
             elif (( pl[k] > 4 ));    then ch="\e[0;${pc[k]}m·"
             else ch="\e[2;${pc[k]}m."
@@ -7966,6 +7970,7 @@ if [ -n "$port_test_log" ]; then
     rm -f "$port_test_log"
 fi
 
+echo ""
 read -t 60 -n 1 -s -r -p "            < Press any key to return to the dashboard. >"
 
 clear -x
