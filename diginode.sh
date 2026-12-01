@@ -6980,12 +6980,14 @@ done
 }
 
 
-# Fireworks over the port test results when every port test passes (from the P key). A few rockets rise from the
-# bottom of the window and burst into rings of sparks that spread, fall and fade. About 4 seconds; any key stops it.
+# Fireworks over the port test results when every port test passes (from the P key): bursts of colour pop at random
+# places across the window, a few at a time, into rings of sparks that spread, fall and fade, while confetti drifts
+# down from the top. About 5 seconds (at most 100 frames); any key stops it.
 # $1 = the port tester's output (recorded while it ran): every frame redraws it in place, line by line, then draws
-# the sparks on top, so the results stay readable and nothing blanks between frames. Positions and speeds are in hundredths of a cell, so it is all whole-number bash arithmetic (no bc, no
-# subshells per frame). A terminal cell is about twice as tall as it is wide, so sideways speeds are doubled to make
-# the bursts round. Skipped in a small window, or when UI_FIREWORKS is NO in diginode.settings.
+# the sparks on top, so the results stay readable and nothing blanks between frames. Positions and speeds are in
+# hundredths of a cell, so it is all whole-number bash arithmetic (no bc, no subshells per frame). A terminal cell is
+# about twice as tall as it is wide, so sideways speeds are doubled to make the bursts round. Skipped in a small
+# window, or when UI_FIREWORKS is NO in diginode.settings.
 dgnt_fireworks() {
     [ "$UI_FIREWORKS" = "NO" ] && return
     local cols=${COLUMNS:-0} rows=${LINES:-0}
@@ -7008,83 +7010,89 @@ dgnt_fireworks() {
     local -a cosv=(100 92 71 38 0 -38 -71 -92 -100 -92 -71 -38 0 38 71 92)
     local -a sinv=(0 38 71 92 100 92 71 38 0 -38 -71 -92 -100 -92 -71 -38)
     local -a palette=(91 92 93 94 95 96)
+    local -a confetti=("'" ',' '`' '*' '+' '.')
 
-    # Rockets: column, height (x100), the height it bursts at (x100), colour, the frame it is launched, state (0 waiting,
-    # 1 rising, 2 burst). One rocket per 28 columns, 2 to 5, spread across the window in a random order.
-    local nr=$(( cols / 28 )); [ $nr -lt 2 ] && nr=2; [ $nr -gt 5 ] && nr=5
-    local -a rx=() ry=() rt=() rc=() rl=() rs=() slots=()
-    local i j k s
-    for (( i=0; i<nr; i++ )); do slots+=("$i"); done
-    for (( i=nr-1; i>0; i-- )); do j=$(( RANDOM % (i+1) )); k=${slots[i]}; slots[i]=${slots[j]}; slots[j]=$k; done
-    local c0=$(( RANDOM % 6 ))
-    for (( i=0; i<nr; i++ )); do
-        rx[i]=$(( (slots[i] * 2 + 1) * cols / (nr * 2) + RANDOM % 7 - 3 ))
-        ry[i]=$(( (rows - 2) * 100 ))
-        rt[i]=$(( (rows / 6 + RANDOM % (rows / 3 + 1)) * 100 ))
-        rc[i]=${palette[(c0 + i) % 6]}
-        rl[i]=$(( i * 9 + RANDOM % 4 ))
-        rs[i]=0
+    # Bursts: column, row, colour, the frame it pops. One per 20 columns, 4 to 8, spread across the window in a random
+    # order, in the top two thirds, a few frames apart.
+    local nb=$(( cols / 20 )); [ $nb -lt 4 ] && nb=4; [ $nb -gt 8 ] && nb=8
+    local -a bx=() by=() bc=() bt=() slots=()
+    local i j k s x y
+    for (( i=0; i<nb; i++ )); do slots+=("$i"); done
+    for (( i=nb-1; i>0; i-- )); do j=$(( RANDOM % (i+1) )); k=${slots[i]}; slots[i]=${slots[j]}; slots[j]=$k; done
+    local c0=$(( RANDOM % 6 )) lastburst=0
+    for (( i=0; i<nb; i++ )); do
+        bx[i]=$(( (slots[i] * 2 + 1) * cols / (nb * 2) + RANDOM % 7 - 3 ))
+        by[i]=$(( rows / 8 + RANDOM % (rows / 2 + 1) ))
+        bc[i]=${palette[(c0 + i) % 6]}
+        bt[i]=$(( i * 6 + RANDOM % 4 ))
+        [ ${bt[i]} -gt $lastburst ] && lastburst=${bt[i]}
     done
 
-    # Sparks: x, y, speeds (all x100), frames left to live, colour
-    local -a px=() py=() vx=() vy=() pl=() pc=()
-    local np=0
+    # Sparks and confetti: x, y, speeds (all x100), frames left to live (confetti: -1, until it falls off the bottom),
+    # colour, and the confetti's character
+    local -a px=() py=() vx=() vy=() pl=() pc=() pch=()
+    local np=0 first=0 spawn=$(( cols / 100 + 1 ))
 
-    local frame=0 maxframes=95 now ch col row live key rising waiting
+    local frame=0 maxframes=100 now ch col row live key
     printf '\e[?25l'
     while [ $frame -lt $maxframes ]; do
         now=""
-        rising=0
 
-        # Rockets: rise (slowing a little near the top), leave a short trail, then burst into two rings of sparks
-        for (( i=0; i<nr; i++ )); do
-            if [ ${rs[i]} -eq 0 ] && [ $frame -ge ${rl[i]} ]; then rs[i]=1; fi
-            [ ${rs[i]} -eq 1 ] || continue
-            rising=1
-            s=$(( (ry[i] - rt[i]) / 8 + 40 )); [ $s -gt 130 ] && s=130
-            ry[i]=$(( ry[i] - s ))
-            row=$(( ry[i] / 100 + 1 )); col=${rx[i]}
-            now+="\e[${row};${col}H\e[1;97m|\e[$(( row + 1 ));${col}H\e[0;33m'\e[$(( row + 2 ));${col}H\e[2;33m."
-            if [ ${ry[i]} -le ${rt[i]} ]; then
-                rs[i]=2
-                for (( k=0; k<16; k++ )); do
-                    px[np]=$(( (rx[i] - 1) * 100 + 50 )); py[np]=${ry[i]}
-                    s=$(( 85 + RANDOM % 30 )); vx[np]=$(( cosv[k] * 125 * s / 10000 )); vy[np]=$(( sinv[k] * 62 * s / 10000 ))
-                    pl[np]=$(( 24 + RANDOM % 8 )); pc[np]=${rc[i]}; np=$(( np + 1 ))
-                    px[np]=$(( (rx[i] - 1) * 100 + 50 )); py[np]=${ry[i]}
-                    s=$(( 80 + RANDOM % 40 )); vx[np]=$(( cosv[k] * 70 * s / 10000 )); vy[np]=$(( sinv[k] * 35 * s / 10000 ))
-                    pl[np]=$(( 18 + RANDOM % 8 )); pc[np]=97; np=$(( np + 1 ))
-                done
-            fi
+        # Bursts: a white flash, then two rings of sparks (an outer one in the burst's colour, an inner white one)
+        for (( i=0; i<nb; i++ )); do
+            [ ${bt[i]} -eq $frame ] || continue
+            x=$(( (bx[i] - 1) * 100 + 50 )); y=$(( (by[i] - 1) * 100 + 50 ))
+            now+="\e[${by[i]};${bx[i]}H\e[1;97m*"
+            for (( k=0; k<16; k++ )); do
+                px[np]=$x; py[np]=$y
+                s=$(( 85 + RANDOM % 30 )); vx[np]=$(( cosv[k] * 125 * s / 10000 )); vy[np]=$(( sinv[k] * 62 * s / 10000 ))
+                pl[np]=$(( 24 + RANDOM % 8 )); pc[np]=${bc[i]}; pch[np]=""; np=$(( np + 1 ))
+                px[np]=$x; py[np]=$y
+                s=$(( 80 + RANDOM % 40 )); vx[np]=$(( cosv[k] * 70 * s / 10000 )); vy[np]=$(( sinv[k] * 35 * s / 10000 ))
+                pl[np]=$(( 18 + RANDOM % 8 )); pc[np]=97; pch[np]=""; np=$(( np + 1 ))
+            done
         done
 
-        # Sparks: move, slow down, fall, and fade from * to + to · to .
+        # Confetti from the top (every other frame) for the first 2 seconds or so, in every colour
+        if [ $frame -ge 2 ] && [ $frame -le 36 ] && [ $(( frame % 2 )) -eq 0 ]; then
+            for (( k=0; k<spawn; k++ )); do
+                px[np]=$(( RANDOM % cols * 100 )); py[np]=0
+                vx[np]=$(( RANDOM % 41 - 20 )); vy[np]=$(( 60 + RANDOM % 40 ))
+                pl[np]=-1; pc[np]=${palette[RANDOM % 6]}; pch[np]=${confetti[RANDOM % 6]}; np=$(( np + 1 ))
+            done
+        fi
+
+        # Move everything. Sparks slow down, fall and fade from * to + to · to .; confetti drifts down, swaying.
+        # (Sparks and confetti that have gone are skipped: "first" is the oldest one still going.)
         live=0
-        for (( k=0; k<np; k++ )); do
-            [ ${pl[k]} -gt 0 ] || continue
+        while (( first < np && pl[first] == 0 )); do (( first++ )); done
+        for (( k=first; k<np; k++ )); do
+            (( pl[k] != 0 )) || continue
+            (( px[k] += vx[k], py[k] += vy[k] ))
+            if (( pl[k] < 0 )); then
+                (( vx[k] += RANDOM % 11 - 5, vx[k] > 30 ? vx[k] = 30 : 0, vx[k] < -30 ? vx[k] = -30 : 0 ))
+                (( py[k] / 100 + 1 >= rows )) && { pl[k]=0; continue; }
+            else
+                (( vx[k] = vx[k] * 90 / 100, vy[k] = vy[k] * 90 / 100 + 4, pl[k]-- ))
+            fi
             live=1
-            px[k]=$(( px[k] + vx[k] )); py[k]=$(( py[k] + vy[k] ))
-            vx[k]=$(( vx[k] * 90 / 100 )); vy[k]=$(( vy[k] * 90 / 100 + 4 ))
-            pl[k]=$(( pl[k] - 1 ))
-            col=$(( px[k] / 100 + 1 )); row=$(( py[k] / 100 + 1 ))
-            if [ $col -lt 1 ] || [ $col -gt $cols ] || [ $row -lt 1 ] || [ $row -ge $rows ]; then continue; fi
-            if   [ ${pl[k]} -gt 16 ]; then ch="\e[1;${pc[k]}m*"
-            elif [ ${pl[k]} -gt 9 ];  then ch="\e[0;${pc[k]}m+"
-            elif [ ${pl[k]} -gt 4 ];  then ch="\e[0;${pc[k]}m·"
+            (( col = px[k] / 100 + 1, row = py[k] / 100 + 1 ))
+            (( col < 1 || col > cols || row < 1 || row >= rows )) && continue
+            if   [ -n "${pch[k]}" ]; then ch="\e[1;${pc[k]}m${pch[k]}"
+            elif (( pl[k] > 16 ));   then ch="\e[1;${pc[k]}m*"
+            elif (( pl[k] > 9 ));    then ch="\e[0;${pc[k]}m+"
+            elif (( pl[k] > 4 ));    then ch="\e[0;${pc[k]}m·"
             else ch="\e[2;${pc[k]}m."
             fi
             now+="\e[${row};${col}H${ch}"
         done
 
-        # The results, then this frame's rockets and sparks on top
+        # The results, then this frame's sparks and confetti on top
         printf '\e[?2026h%s%b\e[0m\e[?2026l' "$bg" "$now"
 
         frame=$(( frame + 1 ))
-        # Stop once every rocket has burst and every spark has faded
-        if [ $frame -gt 10 ] && [ $rising -eq 0 ] && [ $live -eq 0 ]; then
-            waiting=0; for (( i=0; i<nr; i++ )); do [ ${rs[i]} -eq 0 ] && waiting=1; done
-            [ $waiting -eq 0 ] && break
-        fi
+        # Stop once every burst has popped, the confetti has stopped and everything has faded or fallen
+        if [ $frame -gt $lastburst ] && [ $frame -gt 36 ] && [ $live -eq 0 ]; then break; fi
         if read -t 0.05 -n 1 -s -r key; then break; fi
     done
     # Leave the results as they were
