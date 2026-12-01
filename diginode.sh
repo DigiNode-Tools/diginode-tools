@@ -5330,11 +5330,11 @@ dgnt_visible_length() {
     REPLY=${#text}
 }
 
-# A usage bar for the DISK / MEMORY / SWAP / CPU USAGE rows, in REPLY: 10, 20, 40 or 50 blocks (one for each 10%, 5%,
-# 2.5% or 2%, rounded to the nearest), filling from the left - used in white (red at 80% or more), free in dim grey. Empty if
+# A usage bar for the DISK / MEMORY / SWAP / CPU USAGE rows, in REPLY: 10, 20, 25 or 40 blocks (one for each 10%, 5%,
+# 4% or 2.5%, rounded to the nearest), filling from the left - used in white (red at 80% or more), free in dim grey. Empty if
 # the % isn't known.
 #
-# Usage: usage_bar <percent> [length: 10 (default), 20, 40 or 50]
+# Usage: usage_bar <percent> [length: 10 (default), 20, 25 or 40]
 usage_bar() {
     REPLY=""
     [[ "$1" =~ ^[0-9]+$ ]] || return
@@ -5348,10 +5348,10 @@ usage_bar() {
 }
 
 # A temperature bar for the TEMPERATURE row (Raspberry Pi only), in REPLY: how close the Pi is to 80 °C, where it
-# slows itself down (Raspberry Pi 4 and 5) - a full bar is 80 °C (10, 20, 40 or 50 blocks, like the usage bars). White
+# slows itself down (Raspberry Pi 4 and 5) - a full bar is 80 °C (10, 20, 25 or 40 blocks, like the usage bars). White
 # normally, yellow from 70 °C, red at 80 °C or more. Empty if the temperature isn't known.
 #
-# Usage: temperature_bar <°C> [length: 10 (default), 20, 40 or 50]
+# Usage: temperature_bar <°C> [length: 10 (default), 20, 25 or 40]
 temperature_bar() {
     REPLY=""
     [[ "$1" =~ ^-?[0-9]+$ ]] || return
@@ -5367,12 +5367,14 @@ temperature_bar() {
 }
 
 # A row with a progress bar, for the node's progress rows (SYNC HEADERS, SYNC BLOCKS, WALLET RESCAN, BUILD INDEX):
-# the bar (rounded down, so it is never full early), the percentage, and some text on the right. The longest bar that
-# fits with the first right-hand text is used: 50 blocks (one per 2%), 40 (2.5%), 25 (4%), 20 (5%) or 10 (10%) - no
-# longer, so there is room for the counts and the time left. If even 10 won't fit, the shorter right-hand texts are tried (with 20 or 10 blocks), then no bar.
+# the bar (rounded down, so it is never full early), the percentage, and some text on the right. Each right-hand text
+# is tried in turn (fullest first) with the longest bar that fits - 50 blocks (one per 2%), 40 (2.5%), 25 (4%) or 20
+# (5%) - so the text gets shorter before the bar does; then with 10 blocks (10%). Texts can be grouped with "--": a
+# group is tried in full (down to 10 blocks) before the next, e.g. so the time left is kept before a longer bar is.
+# If nothing fits, no bar.
 #
 # Usage: dgnt_bar_row <label (up to 14 characters)> <progress in hundredths of a % (45.23% = 4523)> <fill colour>
-#                     <right-hand text> [shorter right-hand text...]
+#                     <right-hand text> [shorter right-hand text...] [-- <next group of texts>...]
 dgnt_bar_row() {
     local label=$1 hundredths=$2 fill_colour=$3
     shift 3
@@ -5381,16 +5383,20 @@ dgnt_bar_row() {
     local leftcol perc
     printf -v leftcol ' ║                ║ %14s ║  ' "$label"
     printf -v perc '%d.%02d' $(( hundredths / 100 )) $(( hundredths % 100 ))
-    local tries=() len right first=YES
+    # The texts can come in groups separated by "--" (e.g. texts with the time left, then without): each group is tried
+    # in full - with 50 to 20 blocks, then with 10 - before the next group
+    local tries=() len right group=() last=""
+    dgnt_bar_add_group() {
+        local r l
+        for r in "${group[@]}"; do for l in 50 40 25 20; do tries+=("$l|$r"); done; done
+        for r in "${group[@]}"; do tries+=("10|$r"); done
+        group=()
+    }
     for right in "$@"; do
-        if [ "$first" = "YES" ]; then
-            for len in 50 40 25 20 10; do tries+=("$len|$right"); done
-            first=NO
-        else
-            tries+=("20|$right" "10|$right")
-        fi
+        if [ "$right" = "--" ]; then dgnt_bar_add_group; else group+=("$right"); last=$right; fi
     done
-    tries+=("0|${!#}")
+    dgnt_bar_add_group
+    tries+=("0|$last")
     local bar="■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■" try try3 len3 len4 used blocks
     for try in "${tries[@]}"; do
         blocks=${try%%|*}; right=${try#*|}
@@ -5407,6 +5413,42 @@ dgnt_bar_row() {
             return 0
         fi
     done
+}
+
+# A count in short form, in REPLY: 16,039,998 -> 16.0M, 260,000 -> 260K, 950 -> 950. Rounded down, or to the nearest
+# if the second argument is "nearest" (so "16.0M of 24.7M" can never show the same number twice before it finishes).
+#
+# Usage: dgnt_short_count <number> [nearest]
+dgnt_short_count() {
+    local n=$1 add=0
+    [[ "$n" =~ ^[0-9]+$ ]] || { REPLY=$n; return; }
+    if [ "$n" -ge 1000000 ]; then
+        [ "$2" = "nearest" ] && add=50000
+        local tenths=$(( (n + add) / 100000 ))
+        REPLY="$(( tenths / 10 )).$(( tenths % 10 ))M"
+    elif [ "$n" -ge 1000 ]; then
+        [ "$2" = "nearest" ] && add=500
+        REPLY="$(( (n + add) / 1000 ))K"
+    else
+        REPLY=$n
+    fi
+}
+
+# The time left in short form, in REPLY, for narrower windows: "about 2 hours left" -> "~2 hrs left",
+# "about 20 minutes left" -> "~20 mins left", "less than a minute left" -> "<1 min left" (empty stays empty).
+#
+# Usage: dgnt_short_eta "<time left>"
+dgnt_short_eta() {
+    local t=$1
+    case "$t" in
+        "") REPLY="" ; return ;;
+        "less than a minute left") REPLY="<1 min left" ; return ;;
+        "about a minute left") REPLY="~1 min left" ; return ;;
+    esac
+    t=${t/about /\~}
+    t=${t/ hours / hrs }; t=${t/ hour / hr }
+    t=${t/ minutes / mins }
+    REPLY=$t
 }
 
 # While a node is doing its initial sync, its BLOCK HEIGHT row becomes a progress row with a bar - one at a time, for
@@ -5432,12 +5474,20 @@ display_sync_progress_row() {
     if [ "$7" != "YES" ] && [ "$network" -gt 0 ] && [ "$headers" -lt $(( network - 100 )) ]; then
         local headers_f network_f
         printf -v headers_f "%'d" "$headers"; printf -v network_f "%'d" "$network"
+        # "16,039,998 of 24,656,826" (no "Headers" - the row's label says it), then 16.0M of 24.7M on narrower windows
+        local headers_s network_s
+        dgnt_short_count "$headers"; headers_s=$REPLY
+        dgnt_short_count "$network" nearest; network_s=$REPLY
         if [ -n "$8" ]; then
+            local eta_s
+            dgnt_short_eta "$8"; eta_s=$REPLY
             dgnt_bar_row "SYNC HEADERS" $(( headers * 10000 / network )) "\e[37m" \
-                "$headers_f of $network_f Headers | $8" "$headers_f Headers | $8" "$headers_f of $network_f Headers" "$headers_f Headers"
+                "$headers_f of $network_f | $8" "$headers_s of $network_s | $8" \
+                "$headers_s of $network_s | $eta_s" -- \
+                "$headers_f of $network_f" "$headers_s of $network_s"
         else
             dgnt_bar_row "SYNC HEADERS" $(( headers * 10000 / network )) "\e[37m" \
-                "$headers_f of $network_f Headers" "$headers_f Headers"
+                "$headers_f of $network_f" "$headers_s of $network_s"
         fi
         return 0
     fi
@@ -5448,8 +5498,10 @@ display_sync_progress_row() {
     frac="${frac}00"; frac=${frac:0:2}
     [ "$7" = "YES" ] && label="REINDEX"
     if [ -n "$8" ]; then
+        local eta_s
+        dgnt_short_eta "$8"; eta_s=$REPLY
         dgnt_bar_row "$label" $(( whole * 100 + 10#$frac )) "$dbcol_bwht" \
-            "$3 Blocks | Size: ${4}b | $8" "$3 Blocks | $8" "$3 Blocks | Size: ${4}b" "$3 Blocks"
+            "$3 Blocks | Size: ${4}b | $8" "$3 Blocks | $8" "$3 Blocks | $eta_s" -- "$3 Blocks | Size: ${4}b" "$3 Blocks"
     else
         dgnt_bar_row "$label" $(( whole * 100 + 10#$frac )) "$dbcol_bwht" \
             "$3 Blocks | Size: ${4}b" "$3 Blocks"
@@ -5503,7 +5555,7 @@ display_index_build_row() {
 # Does a row have room for a usage bar of the given length (+ 2 spaces), with at least one space before its right-hand
 # column (if it has one)?
 #
-# Usage: usage_bar_fits "<col 1+2 text>" "<col 3 text>" "<col 4 text, or empty>" [length: 10 (default), 20, 40 or 50]
+# Usage: usage_bar_fits "<col 1+2 text>" "<col 3 text>" "<col 4 text, or empty>" [length: 10 (default), 20, 25 or 40]
 usage_bar_fits() {
     local len3 len4=0 length=${4:-10}
     dgnt_visible_length "$2"; len3=$REPLY
@@ -6551,11 +6603,11 @@ if [ "$SWAPTOTAL_HR" != "0B" ] && [ "$SWAPTOTAL_HR" != "" ]; then # only display
 fi
 
 # Usage bars at the start of each row: all the same length, so they line up - the longest that fits on every row that
-# has one (DISK, MEMORY, SWAP and CPU USAGE, and TEMPERATURE on a Raspberry Pi): 50 blocks, 40, 20, 10, or none.
+# has one (DISK, MEMORY, SWAP and CPU USAGE, and TEMPERATURE on a Raspberry Pi): 40 blocks, 25, 20, 10, or none.
 temperature_bar_candidate="NO"
 if [ "$temperature" != "" ] && [[ "$MODEL" == *"Raspberry Pi"* ]]; then temperature_bar_candidate="YES"; fi
 usage_bar_len=0
-for usage_bar_try in 50 40 20 10; do
+for usage_bar_try in 40 25 20 10; do
     usage_bar_fits "$disk_row_1_2" "$disk_row_3" "$disk_row_4" "$usage_bar_try" || continue
     usage_bar_fits "$mem_row_1_2" "$mem_row_3" "$mem_row_4" "$usage_bar_try" || continue
     if [ "$swap_row_show" = "YES" ]; then
