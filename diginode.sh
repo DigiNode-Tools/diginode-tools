@@ -2710,7 +2710,7 @@ get_dgb_mempool() {
 }
 
 
-# A rough estimate of how long a node's sync has left, in REPLY (e.g. "about 3 days left"; empty if not known yet).
+# A rough estimate of how long a node's sync has left, in REPLY (e.g. "~3 days left"; empty if not known yet).
 # Every minute it notes how far the sync has got, keeping the last 16 notes (about 15 minutes), and works out the time
 # left from the speed over that time - once there are at least 10 minutes of notes, and only while it is moving. The
 # notes start again when the stage changes (headers / blocks). Rounded, as the speed varies: days, hours or minutes.
@@ -2743,13 +2743,13 @@ dgb_sync_eta() {
     [ "$secs" -ge 600 ] && [ "$done_since" -gt 0 ] && [ "$left" -gt 0 ] || return 0
     local eta=$(( left * secs / done_since ))
     local days=$(( (eta + 43200) / 86400 )) hours=$(( (eta + 1800) / 3600 )) minutes=$(( (eta + 30) / 60 ))
-    if [ "$days" -ge 2 ]; then REPLY="about $days days left"
-    elif [ "$hours" -ge 24 ]; then REPLY="about 1 day left"
-    elif [ "$hours" -ge 2 ]; then REPLY="about $hours hours left"
-    elif [ "$minutes" -ge 60 ]; then REPLY="about 1 hour left"
-    elif [ "$minutes" -ge 2 ]; then REPLY="about $minutes minutes left"
-    elif [ "$eta" -ge 30 ]; then REPLY="about a minute left"
-    else REPLY="less than a minute left"
+    if [ "$days" -ge 2 ]; then REPLY="~$days days left"
+    elif [ "$hours" -ge 24 ]; then REPLY="~1 day left"
+    elif [ "$hours" -ge 2 ]; then REPLY="~$hours hrs left"
+    elif [ "$minutes" -ge 60 ]; then REPLY="~1 hr left"
+    elif [ "$minutes" -ge 2 ]; then REPLY="~$minutes mins left"
+    elif [ "$eta" -ge 30 ]; then REPLY="~1 min left"
+    else REPLY="<1 min left"
     fi
 }
 
@@ -5434,23 +5434,6 @@ dgnt_short_count() {
     fi
 }
 
-# The time left in short form, in REPLY, for narrower windows: "about 2 hours left" -> "~2 hrs left",
-# "about 20 minutes left" -> "~20 mins left", "less than a minute left" -> "<1 min left" (empty stays empty).
-#
-# Usage: dgnt_short_eta "<time left>"
-dgnt_short_eta() {
-    local t=$1
-    case "$t" in
-        "") REPLY="" ; return ;;
-        "less than a minute left") REPLY="<1 min left" ; return ;;
-        "about a minute left") REPLY="~1 min left" ; return ;;
-    esac
-    t=${t/about /\~}
-    t=${t/ hours / hrs }; t=${t/ hour / hr }
-    t=${t/ minutes / mins }
-    REPLY=$t
-}
-
 # While a node is doing its initial sync, its BLOCK HEIGHT row becomes a progress row with a bar - one at a time, for
 # whatever the node is mainly doing, to show that it is getting on and roughly how much is left:
 #  - SYNC HEADERS while the block headers are still arriving (blocks hardly move then): headers received out of the
@@ -5460,7 +5443,7 @@ dgnt_short_eta() {
 # Once synced, it is the BLOCK HEIGHT row again. Returns 1 (and shows nothing) if the node is synced.
 #
 # Usage: display_sync_progress_row <sync % (e.g. "45.23 ")> <sync progress ("synced" or not)> <block count> <size>
-#                                  <headers> <network height> <reindexing (YES/NO)> <time left (e.g. "about 3 days left")>
+#                                  <headers> <network height> <reindexing (YES/NO)> <time left (e.g. "~3 days left")>
 display_sync_progress_row() {
     [ "$2" = "synced" ] && return 1
     local perc=${1%% *}
@@ -5479,11 +5462,8 @@ display_sync_progress_row() {
         dgnt_short_count "$headers"; headers_s=$REPLY
         dgnt_short_count "$network" nearest; network_s=$REPLY
         if [ -n "$8" ]; then
-            local eta_s
-            dgnt_short_eta "$8"; eta_s=$REPLY
             dgnt_bar_row "SYNC HEADERS" $(( headers * 10000 / network )) "\e[37m" \
-                "$headers_f of $network_f | $8" "$headers_s of $network_s | $8" \
-                "$headers_s of $network_s | $eta_s" -- \
+                "$headers_f of $network_f | $8" "$headers_s of $network_s | $8" -- \
                 "$headers_f of $network_f" "$headers_s of $network_s"
         else
             dgnt_bar_row "SYNC HEADERS" $(( headers * 10000 / network )) "\e[37m" \
@@ -5498,10 +5478,8 @@ display_sync_progress_row() {
     frac="${frac}00"; frac=${frac:0:2}
     [ "$7" = "YES" ] && label="REINDEX"
     if [ -n "$8" ]; then
-        local eta_s
-        dgnt_short_eta "$8"; eta_s=$REPLY
         dgnt_bar_row "$label" $(( whole * 100 + 10#$frac )) "$dbcol_bwht" \
-            "$3 Blocks | Size: ${4}b | $8" "$3 Blocks | $8" "$3 Blocks | $eta_s" -- "$3 Blocks | Size: ${4}b" "$3 Blocks"
+            "$3 Blocks | Size: ${4}b | $8" "$3 Blocks | $8" -- "$3 Blocks | Size: ${4}b" "$3 Blocks"
     else
         dgnt_bar_row "$label" $(( whole * 100 + 10#$frac )) "$dbcol_bwht" \
             "$3 Blocks | Size: ${4}b" "$3 Blocks"
