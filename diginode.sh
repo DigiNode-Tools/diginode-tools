@@ -2710,7 +2710,7 @@ get_dgb_mempool() {
 }
 
 
-# A rough estimate of how long a node's sync has left, in REPLY (e.g. "~3 days left"; empty if not known yet).
+# A rough estimate of how long a node's sync has left, in REPLY (e.g. "3 days left"; empty if not known yet).
 # Every minute it notes how far the sync has got, keeping the last 16 notes (about 15 minutes), and works out the time
 # left from the speed over that time - once there are at least 10 minutes of notes, and only while it is moving. The
 # notes start again when the stage changes (headers / blocks). Rounded, as the speed varies: days, hours or minutes.
@@ -2743,12 +2743,12 @@ dgb_sync_eta() {
     [ "$secs" -ge 600 ] && [ "$done_since" -gt 0 ] && [ "$left" -gt 0 ] || return 0
     local eta=$(( left * secs / done_since ))
     local days=$(( (eta + 43200) / 86400 )) hours=$(( (eta + 1800) / 3600 )) minutes=$(( (eta + 30) / 60 ))
-    if [ "$days" -ge 2 ]; then REPLY="~$days days left"
-    elif [ "$hours" -ge 24 ]; then REPLY="~1 day left"
-    elif [ "$hours" -ge 2 ]; then REPLY="~$hours hrs left"
-    elif [ "$minutes" -ge 60 ]; then REPLY="~1 hr left"
-    elif [ "$minutes" -ge 2 ]; then REPLY="~$minutes mins left"
-    elif [ "$eta" -ge 30 ]; then REPLY="~1 min left"
+    if [ "$days" -ge 2 ]; then REPLY="$days days left"
+    elif [ "$hours" -ge 24 ]; then REPLY="1 day left"
+    elif [ "$hours" -ge 2 ]; then REPLY="$hours hrs left"
+    elif [ "$minutes" -ge 60 ]; then REPLY="1 hr left"
+    elif [ "$minutes" -ge 2 ]; then REPLY="$minutes mins left"
+    elif [ "$eta" -ge 30 ]; then REPLY="1 min left"
     else REPLY="<1 min left"
     fi
 }
@@ -5443,7 +5443,7 @@ dgnt_short_count() {
 # Once synced, it is the BLOCK HEIGHT row again. Returns 1 (and shows nothing) if the node is synced.
 #
 # Usage: display_sync_progress_row <sync % (e.g. "45.23 ")> <sync progress ("synced" or not)> <block count> <size>
-#                                  <headers> <network height> <reindexing (YES/NO)> <time left (e.g. "~3 days left")>
+#                                  <headers> <network height> <reindexing (YES/NO)> <time left (e.g. "3 days left")>
 display_sync_progress_row() {
     [ "$2" = "synced" ] && return 1
     local perc=${1%% *}
