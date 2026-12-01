@@ -12,8 +12,8 @@ name: Release DigiNode Tools
 # Announcing (Olly 2026-12-01): a release is announced in full when its Sponsors Preview starts - the blog post with
 # its Sponsors Preview banner (diginode.tools, which also posts on Bluesky and Nostr), the Telegram group, and Olly's
 # private summary with the Reddit and X posts - saying sponsors have it today and everyone else on the next release
-# Tuesday. On that Tuesday the same post loses its banner (the website is rebuilt) and Telegram gets one short
-# "now available to everyone" message. "Only announce the waiting Sponsors Preview" (run by hand) announces the
+# Tuesday. On that Tuesday the same post loses its banner (the website is rebuilt), and nothing more is posted about
+# it (Olly: that day's new preview has its own announcement - don't mix the messages). "Only announce the waiting Sponsors Preview" (run by hand) announces the
 # waiting preview again without releasing anything - for when its announcement failed.
 # (Scheduled runs use this file from main, so changes to the schedule only take effect once they are on main.)
 
@@ -236,10 +236,13 @@ jobs:
           NOTES_FILE: ${{ runner.temp }}/release-notes.md
           SOURCE: ${{ steps.due.outputs.source }}
         run: |
-          # A release that was a Sponsors Preview was announced in full when the preview started: one short message now
-          mode=send; [ "$SOURCE" = "preview" ] && mode=send-public
+          # A release that was a Sponsors Preview was announced when the preview started: nothing more (that day's new
+          # preview gets its own announcement below)
+          if [ "$SOURCE" = "preview" ]; then
+            echo "v$VERSION was announced when its Sponsors Preview started - nothing to post"; exit 0
+          fi
           if [ -x .github/telegram-announce.py ]; then
-            .github/telegram-announce.py "$mode" "$VERSION" "$NOTES_FILE"
+            .github/telegram-announce.py send "$VERSION" "$NOTES_FILE"
           fi
 
       # Bluesky and Nostr: no longer posted from here. The diginode.tools website writes the release's blog post, then

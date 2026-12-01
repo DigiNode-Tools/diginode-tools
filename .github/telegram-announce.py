@@ -7,9 +7,6 @@
 # Usage:
 #   .github/telegram-announce.py preview VERSION NOTES_FILE   Print the messages (nothing is sent)
 #   .github/telegram-announce.py send VERSION NOTES_FILE      Send them, and pin the first one
-#   .github/telegram-announce.py preview-public|send-public VERSION NOTES_FILE
-#                                     Release day of a release that was a Sponsors Preview: one short pinned message
-#                                     saying everyone can now update (it was announced in full when the preview began)
 #
 # Sponsors Preview (Olly 2026-12-01): each release is announced in full when its preview starts. With
 # PREVIEW_PUBLIC_DAY=YYYY-MM-DD set, the messages say sponsors have it today and everyone else gets it on that day,
@@ -176,18 +173,6 @@ def build_messages(version, notes_file):
     return messages
 
 
-def build_public_messages(version):
-    """Release day of a release that was a Sponsors Preview: it was announced in full two weeks ago, so one message."""
-    with open(os.path.join(HERE, "announcements.json"), encoding="utf-8") as f:
-        sponsor = json.load(f)["telegram_sponsor"]
-    post_url = POST_URL.format(version=version)
-    return [("text", f"✅ <b>DigiNode Tools v{version} is now available to everyone</b>\n\n"
-                     f"To update, run <code>diginode-setup</code> and choose <b>Update</b>.\n\n"
-                     f"What's new: <a href=\"{post_url}\">{post_url}</a>\n\n"
-                     f"{html.escape(sponsor['text'], quote=False)} "
-                     f"<a href=\"{SPONSOR_URL}\">{html.escape(sponsor['link_text'], quote=False)}</a>")]
-
-
 def call(method, params):
     token = os.environ["TELEGRAM_BOT_TOKEN"]
     data = urllib.parse.urlencode(params).encode("utf-8")
@@ -295,15 +280,11 @@ def send(messages, version):
 
 
 def main():
-    if len(sys.argv) != 4 or sys.argv[1] not in ("preview", "send", "preview-public", "send-public"):
-        print("Usage: telegram-announce.py preview|send|preview-public|send-public VERSION NOTES_FILE")
+    if len(sys.argv) != 4 or sys.argv[1] not in ("preview", "send"):
+        print("Usage: telegram-announce.py preview|send VERSION NOTES_FILE")
         sys.exit(1)
     mode, version, notes_file = sys.argv[1:]
-    if mode.endswith("-public"):
-        messages = build_public_messages(version)
-        mode = mode[:-len("-public")]
-    else:
-        messages = build_messages(version, notes_file)
+    messages = build_messages(version, notes_file)
     if mode == "preview":
         for number, (kind, content) in enumerate(messages, 1):
             if kind == "text":
