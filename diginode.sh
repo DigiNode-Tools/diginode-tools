@@ -5367,12 +5367,14 @@ temperature_bar() {
 }
 
 # A row with a progress bar, for the node's progress rows (SYNC HEADERS, SYNC BLOCKS, WALLET RESCAN, BUILD INDEX):
-# the bar (rounded down, so it is never full early), the percentage, and some text on the right. The longest bar that
-# fits with the first right-hand text is used: 50 blocks (one per 2%), 40 (2.5%), 25 (4%), 20 (5%) or 10 (10%) - no
-# longer, so there is room for the counts and the time left. If even 10 won't fit, the shorter right-hand texts are tried (with 20 or 10 blocks), then no bar.
+# the bar (rounded down, so it is never full early), the percentage, and some text on the right. Each right-hand text
+# is tried in turn (fullest first) with the longest bar that fits - 50 blocks (one per 2%), 40 (2.5%), 25 (4%) or 20
+# (5%) - so the text gets shorter before the bar does; then with 10 blocks (10%). Texts can be grouped with "--": a
+# group is tried in full (down to 10 blocks) before the next, e.g. so the time left is kept before a longer bar is.
+# If nothing fits, no bar.
 #
 # Usage: dgnt_bar_row <label (up to 14 characters)> <progress in hundredths of a % (45.23% = 4523)> <fill colour>
-#                     <right-hand text> [shorter right-hand text...]
+#                     <right-hand text> [shorter right-hand text...] [-- <next group of texts>...]
 dgnt_bar_row() {
     local label=$1 hundredths=$2 fill_colour=$3
     shift 3
@@ -5381,16 +5383,20 @@ dgnt_bar_row() {
     local leftcol perc
     printf -v leftcol ' ║                ║ %14s ║  ' "$label"
     printf -v perc '%d.%02d' $(( hundredths / 100 )) $(( hundredths % 100 ))
-    local tries=() len right first=YES
+    # The texts can come in groups separated by "--" (e.g. texts with the time left, then without): each group is tried
+    # in full - with 50 to 20 blocks, then with 10 - before the next group
+    local tries=() len right group=() last=""
+    dgnt_bar_add_group() {
+        local r l
+        for r in "${group[@]}"; do for l in 50 40 25 20; do tries+=("$l|$r"); done; done
+        for r in "${group[@]}"; do tries+=("10|$r"); done
+        group=()
+    }
     for right in "$@"; do
-        if [ "$first" = "YES" ]; then
-            for len in 50 40 25 20 10; do tries+=("$len|$right"); done
-            first=NO
-        else
-            tries+=("20|$right" "10|$right")
-        fi
+        if [ "$right" = "--" ]; then dgnt_bar_add_group; else group+=("$right"); last=$right; fi
     done
-    tries+=("0|${!#}")
+    dgnt_bar_add_group
+    tries+=("0|$last")
     local bar="■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■" try try3 len3 len4 used blocks
     for try in "${tries[@]}"; do
         blocks=${try%%|*}; right=${try#*|}
@@ -5407,6 +5413,42 @@ dgnt_bar_row() {
             return 0
         fi
     done
+}
+
+# A count in short form, in REPLY: 16,039,998 -> 16.0M, 260,000 -> 260K, 950 -> 950. Rounded down, or to the nearest
+# if the second argument is "nearest" (so "16.0M of 24.7M" can never show the same number twice before it finishes).
+#
+# Usage: dgnt_short_count <number> [nearest]
+dgnt_short_count() {
+    local n=$1 add=0
+    [[ "$n" =~ ^[0-9]+$ ]] || { REPLY=$n; return; }
+    if [ "$n" -ge 1000000 ]; then
+        [ "$2" = "nearest" ] && add=50000
+        local tenths=$(( (n + add) / 100000 ))
+        REPLY="$(( tenths / 10 )).$(( tenths % 10 ))M"
+    elif [ "$n" -ge 1000 ]; then
+        [ "$2" = "nearest" ] && add=500
+        REPLY="$(( (n + add) / 1000 ))K"
+    else
+        REPLY=$n
+    fi
+}
+
+# The time left in short form, in REPLY, for narrower windows: "about 2 hours left" -> "~2 hrs left",
+# "about 20 minutes left" -> "~20 mins left", "less than a minute left" -> "<1 min left" (empty stays empty).
+#
+# Usage: dgnt_short_eta "<time left>"
+dgnt_short_eta() {
+    local t=$1
+    case "$t" in
+        "") REPLY="" ; return ;;
+        "less than a minute left") REPLY="<1 min left" ; return ;;
+        "about a minute left") REPLY="~1 min left" ; return ;;
+    esac
+    t=${t/about /\~}
+    t=${t/ hours / hrs }; t=${t/ hour / hr }
+    t=${t/ minutes / mins }
+    REPLY=$t
 }
 
 # While a node is doing its initial sync, its BLOCK HEIGHT row becomes a progress row with a bar - one at a time, for
@@ -5432,12 +5474,20 @@ display_sync_progress_row() {
     if [ "$7" != "YES" ] && [ "$network" -gt 0 ] && [ "$headers" -lt $(( network - 100 )) ]; then
         local headers_f network_f
         printf -v headers_f "%'d" "$headers"; printf -v network_f "%'d" "$network"
+        # "16,039,998 of 24,656,826" (no "Headers" - the row's label says it), then 16.0M of 24.7M on narrower windows
+        local headers_s network_s
+        dgnt_short_count "$headers"; headers_s=$REPLY
+        dgnt_short_count "$network" nearest; network_s=$REPLY
         if [ -n "$8" ]; then
+            local eta_s
+            dgnt_short_eta "$8"; eta_s=$REPLY
             dgnt_bar_row "SYNC HEADERS" $(( headers * 10000 / network )) "\e[37m" \
-                "$headers_f of $network_f Headers | $8" "$headers_f Headers | $8" "$headers_f of $network_f Headers" "$headers_f Headers"
+                "$headers_f of $network_f | $8" "$headers_s of $network_s | $8" \
+                "$headers_s of $network_s | $eta_s" -- \
+                "$headers_f of $network_f" "$headers_s of $network_s"
         else
             dgnt_bar_row "SYNC HEADERS" $(( headers * 10000 / network )) "\e[37m" \
-                "$headers_f of $network_f Headers" "$headers_f Headers"
+                "$headers_f of $network_f" "$headers_s of $network_s"
         fi
         return 0
     fi
@@ -5448,8 +5498,10 @@ display_sync_progress_row() {
     frac="${frac}00"; frac=${frac:0:2}
     [ "$7" = "YES" ] && label="REINDEX"
     if [ -n "$8" ]; then
+        local eta_s
+        dgnt_short_eta "$8"; eta_s=$REPLY
         dgnt_bar_row "$label" $(( whole * 100 + 10#$frac )) "$dbcol_bwht" \
-            "$3 Blocks | Size: ${4}b | $8" "$3 Blocks | $8" "$3 Blocks | Size: ${4}b" "$3 Blocks"
+            "$3 Blocks | Size: ${4}b | $8" "$3 Blocks | $8" "$3 Blocks | $eta_s" -- "$3 Blocks | Size: ${4}b" "$3 Blocks"
     else
         dgnt_bar_row "$label" $(( whole * 100 + 10#$frac )) "$dbcol_bwht" \
             "$3 Blocks | Size: ${4}b" "$3 Blocks"
