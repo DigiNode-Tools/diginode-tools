@@ -8,6 +8,13 @@ name: Release DigiNode Tools
 # Scheduled: every other Tuesday at 10:00 UK time (from 20 October 2026; set in .github/release.sh).
 # Run by hand: releases the waiting preview straight away (a fix for it goes on develop and the preview branch), then
 # starts a new one. If no preview is waiting, tick Emergency to release develop straight to everyone.
+#
+# Announcing (Olly 2026-12-01): a release is announced in full when its Sponsors Preview starts - the blog post with
+# its Sponsors Preview banner (diginode.tools, which also posts on Bluesky and Nostr), the Telegram group, and Olly's
+# private summary with the Reddit and X posts - saying sponsors have it today and everyone else on the next release
+# Tuesday. On that Tuesday the same post loses its banner (the website is rebuilt) and Telegram gets one short
+# "now available to everyone" message. "Only announce the waiting Sponsors Preview" (run by hand) announces the
+# waiting preview again without releasing anything - for when its announcement failed.
 # (Scheduled runs use this file from main, so changes to the schedule only take effect once they are on main.)
 
 on:
@@ -19,6 +26,10 @@ on:
         default: true
       emergency:
         description: "Emergency: no preview is waiting, so release develop straight to everyone"
+        type: boolean
+        default: false
+      announce_preview:
+        description: "Only announce the waiting Sponsors Preview (blog post, Telegram, summary) - nothing is released"
         type: boolean
         default: false
   schedule:
@@ -54,13 +65,18 @@ jobs:
         env:
           MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
           EMERGENCY: ${{ github.event_name == 'workflow_dispatch' && inputs.emergency }}
+          ANNOUNCE_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.announce_preview }}
         run: |
           git branch -f main origin/main
           git fetch -q origin preview:preview 2>/dev/null || git branch -f preview origin/main
           cp .github/release.sh "$RUNNER_TEMP/release.sh"
           echo "RELEASE_ROOT=$PWD" >> "$GITHUB_ENV"
           echo "REL=$RUNNER_TEMP/release.sh" >> "$GITHUB_ENV"
-          RELEASE_ROOT=$PWD "$RUNNER_TEMP/release.sh" plan > "$RUNNER_TEMP/plan"
+          if [ "$ANNOUNCE_ONLY" = "true" ]; then
+            printf 'release=false\nsource=\ncut=false\n' > "$RUNNER_TEMP/plan"
+          else
+            RELEASE_ROOT=$PWD "$RUNNER_TEMP/release.sh" plan > "$RUNNER_TEMP/plan"
+          fi
           cat "$RUNNER_TEMP/plan"
           cat "$RUNNER_TEMP/plan" >> "$GITHUB_OUTPUT"
           echo "go=$(sed -n 's/^release=//p' "$RUNNER_TEMP/plan")" >> "$GITHUB_OUTPUT"
@@ -172,6 +188,9 @@ jobs:
           # --ref: the token can only start workflows, not look up the repo's default branch
           gh workflow run release-post.yml -R DigiNode-Tools/diginode.tools --ref main -f version="v$VERSION" -f dry_run=false
           echo "Started the blog post for v$VERSION on diginode.tools"
+          # A release that was a Sponsors Preview already has its post: rebuilding the site takes its banner away.
+          gh workflow run deploy.yml -R DigiNode-Tools/diginode.tools --ref main
+          echo "Started a rebuild of diginode.tools"
 
       # Check that what setup.diginode.tools hands out is now exactly this release's diginode-setup.sh: once through the
       # GitHub address it redirects to, and once through setup.diginode.tools itself (as users run it). Opens an issue
@@ -215,9 +234,12 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           VERSION: ${{ steps.prep.outputs.version }}
           NOTES_FILE: ${{ runner.temp }}/release-notes.md
+          SOURCE: ${{ steps.due.outputs.source }}
         run: |
+          # A release that was a Sponsors Preview was announced in full when the preview started: one short message now
+          mode=send; [ "$SOURCE" = "preview" ] && mode=send-public
           if [ -x .github/telegram-announce.py ]; then
-            .github/telegram-announce.py send "$VERSION" "$NOTES_FILE"
+            .github/telegram-announce.py "$mode" "$VERSION" "$NOTES_FILE"
           fi
 
       # Bluesky and Nostr: no longer posted from here. The diginode.tools website writes the release's blog post, then
@@ -275,6 +297,7 @@ jobs:
           if [ "$CUT" = "true" ]; then
             preview_version=$("$REL" cut)
             git push --atomic --force-with-lease=preview origin develop preview
+            echo "version=$preview_version" >> "$GITHUB_OUTPUT"
             text="Sponsors Preview v$preview_version has started. Sponsors will see it as an update; everyone else gets it on the next release Tuesday."
           else
             git push --force origin main:preview
@@ -285,3 +308,86 @@ jobs:
             curl -s --max-time 15 -o /dev/null "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/sendMessage" \
               --data-urlencode "chat_id=$TELEGRAM_OWNER_CHAT_ID" --data-urlencode "text=$text" || true
           fi
+
+      # ---- Announce the new Sponsors Preview: a release is announced when its preview starts (see the top) ----
+
+      - name: Sponsors Preview announcement details
+        id: pv
+        if: ${{ steps.cut.outputs.version != '' || (github.event_name == 'workflow_dispatch' && inputs.announce_preview) }}
+        env:
+          CUT_VERSION: ${{ steps.cut.outputs.version }}
+        run: |
+          git fetch -q origin preview develop
+          version=${CUT_VERSION:-$(git show origin/preview:diginode-setup.sh | sed -n 's/^DGNT_VER_LIVE=//p')}
+          # The cut's commit says when it goes public: "Sponsors Preview vX (to be released on YYYY-MM-DD)"
+          public=$(git log -1 --format=%s origin/preview | sed -nE 's/.*to be released on ([0-9]{4}-[0-9]{2}-[0-9]{2}).*/\1/p')
+          if [ -z "$version" ] || [ -z "$public" ]; then
+            echo "::notice::No Sponsors Preview waiting (or it has nothing new) - nothing to announce"; exit 0
+          fi
+          # Its notes: develop's "### DigiNode Tools - Sponsors Preview (DATE)" section. The scripts read the Intro and
+          # Announce lines there too, so the working tree must be develop.
+          git checkout -q -B develop origin/develop
+          awk '/^### DigiNode Tools - Sponsors Preview/ { on = 1; next } on && /^### / { exit } on' docs/release_notes.md \
+            > "$RUNNER_TEMP/preview-notes.md"
+          grep -q '^- ' "$RUNNER_TEMP/preview-notes.md" || { echo "::notice::The preview has no notes - nothing to announce"; exit 0; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "public=$public" >> "$GITHUB_OUTPUT"
+          echo "Sponsors Preview v$version, public on $public"
+
+      - name: Show the Sponsors Preview announcements (dry run)
+        if: ${{ steps.pv.outputs.version && env.DRY_RUN == 'true' }}
+        env:
+          VERSION: ${{ steps.pv.outputs.version }}
+          PREVIEW_PUBLIC_DAY: ${{ steps.pv.outputs.public }}
+        run: |
+          {
+            echo "## Dry run: Sponsors Preview v$VERSION announcements (nothing was posted)"
+            echo "### Telegram group"; echo '```html'; .github/telegram-announce.py preview "$VERSION" "$RUNNER_TEMP/preview-notes.md"; echo '```'
+            echo "### Private summary for Olly"; echo '```html'; .github/release-summary.py preview "$VERSION" "$RUNNER_TEMP/preview-notes.md"; echo '```'
+            echo "### Blog post, Bluesky and Nostr: see a dry run of diginode.tools' Release post workflow (tick Preview)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
+
+      - name: Start the Sponsors Preview's blog post on diginode.tools
+        if: ${{ steps.pv.outputs.version && env.DRY_RUN != 'true' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice::No WEBSITE_DISPATCH_TOKEN secret - the website's own schedule will write the blog post"; exit 0
+          fi
+          gh workflow run release-post.yml -R DigiNode-Tools/diginode.tools --ref main -f preview=true -f dry_run=false
+          echo "Started the Sponsors Preview's blog post on diginode.tools"
+
+      - name: Announce the Sponsors Preview on Telegram
+        id: pv_announce
+        if: ${{ steps.pv.outputs.version && env.DRY_RUN != 'true' }}
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          VERSION: ${{ steps.pv.outputs.version }}
+          PREVIEW_PUBLIC_DAY: ${{ steps.pv.outputs.public }}
+        run: .github/telegram-announce.py send "$VERSION" "$RUNNER_TEMP/preview-notes.md"
+
+      - name: Send the Sponsors Preview summary to Olly
+        if: ${{ always() && steps.pv.outputs.version && env.DRY_RUN != 'true' }}
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_OWNER_CHAT_ID: ${{ secrets.TELEGRAM_OWNER_CHAT_ID }}
+          TELEGRAM_OUTCOME: ${{ steps.pv_announce.outcome }}
+          TELEGRAM_POST_URL: ${{ steps.pv_announce.outputs.post_url }}
+          VERSION: ${{ steps.pv.outputs.version }}
+          PREVIEW_PUBLIC_DAY: ${{ steps.pv.outputs.public }}
+        run: .github/release-summary.py send "$VERSION" "$RUNNER_TEMP/preview-notes.md"
+
+      - name: Report a failed Sponsors Preview announcement
+        if: ${{ steps.pv_announce.outcome == 'failure' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.pv.outputs.version }}
+        run: |
+          gh issue create --title "Telegram announcement failed for Sponsors Preview v$VERSION" \
+            --body "Sponsors Preview v$VERSION started, but it couldn't be announced on Telegram. Run the release workflow by hand with 'Only announce the waiting Sponsors Preview' ticked to try again. See the workflow run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
