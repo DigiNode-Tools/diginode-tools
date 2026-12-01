@@ -6980,8 +6980,155 @@ done
 }
 
 
+# Fireworks over the port test results when every port test passes (from the P key): bursts of colour pop at random
+# places across the window, a few at a time, into rings of sparks that spread, fall and fade, while confetti drifts
+# down from the top. About 5 seconds (at most 100 frames); any key stops it.
+# $1 = the port tester's output (recorded while it ran): every frame redraws it in place, line by line, then draws
+# the sparks on top, so the results stay readable and nothing blanks between frames. Positions and speeds are in
+# hundredths of a cell, so it is all whole-number bash arithmetic (no bc, no subshells per frame). A terminal cell is
+# about twice as tall as it is wide, so sideways speeds are doubled to make the bursts round. Skipped in a small
+# window, or when UI_FIREWORKS is NO in diginode.settings.
+dgnt_fireworks() {
+    [ "$UI_FIREWORKS" = "NO" ] && return
+    local cols=${COLUMNS:-0} rows=${LINES:-0}
+    cols=$(tput cols 2>/dev/null || echo "$cols"); rows=$(tput lines 2>/dev/null || echo "$rows")
+    if [ "${cols:-0}" -lt 50 ] || [ "${rows:-0}" -lt 18 ]; then return; fi
+
+    # The results as they are on screen: what follows the port tester's clear, only the lines that fit (as when the
+    # output scrolled), each line cleared to its end so last frame's sparks go
+    local bg=$1 line
+    bg=${bg##*$'\e[2J'}
+    bg=${bg##*$'\e[3J'}
+    local -a bglines=()
+    mapfile -t bglines <<< "$bg"
+    [ ${#bglines[@]} -gt $(( rows - 1 )) ] && bglines=("${bglines[@]: -$(( rows - 1 ))}")
+    bg=$'\e[H'
+    for line in "${bglines[@]}"; do bg+="${line}"$'\e[0m\e[K\n'; done
+    bg+=$'\e[J'
+
+    # 16 directions round a circle (cos and sin x 100)
+    local -a cosv=(100 92 71 38 0 -38 -71 -92 -100 -92 -71 -38 0 38 71 92)
+    local -a sinv=(0 38 71 92 100 92 71 38 0 -38 -71 -92 -100 -92 -71 -38)
+    local -a palette=(91 92 93 94 95 96)
+    local -a confetti=("'" ',' '`' '*' '+' '.')
+
+    # Bursts: column, row, colour, the frame it pops. One per 20 columns, 4 to 8, spread across the window in a random
+    # order, in the top two thirds, a few frames apart.
+    local nb=$(( cols / 20 )); [ $nb -lt 4 ] && nb=4; [ $nb -gt 8 ] && nb=8
+    local -a bx=() by=() bc=() bt=() slots=()
+    local i j k s x y
+    for (( i=0; i<nb; i++ )); do slots+=("$i"); done
+    for (( i=nb-1; i>0; i-- )); do j=$(( RANDOM % (i+1) )); k=${slots[i]}; slots[i]=${slots[j]}; slots[j]=$k; done
+    local c0=$(( RANDOM % 6 )) lastburst=0
+    for (( i=0; i<nb; i++ )); do
+        bx[i]=$(( (slots[i] * 2 + 1) * cols / (nb * 2) + RANDOM % 7 - 3 ))
+        by[i]=$(( rows / 8 + RANDOM % (rows / 2 + 1) ))
+        bc[i]=${palette[(c0 + i) % 6]}
+        bt[i]=$(( i * 6 + RANDOM % 4 ))
+        [ ${bt[i]} -gt $lastburst ] && lastburst=${bt[i]}
+    done
+
+    # Sparks and confetti: x, y, speeds (all x100), frames left to live, colour, and the confetti's character (empty
+    # for a spark)
+    local -a px=() py=() vx=() vy=() pl=() pc=() pch=()
+    local np=0 first=0 spawn=$(( cols / 100 + 1 ))
+
+    local frame=0 maxframes=100 now ch col row live key
+    printf '\e[?25l'
+    while [ $frame -lt $maxframes ]; do
+        now=""
+
+        # Bursts: a white flash, then two rings of sparks (an outer one in the burst's colour, an inner white one)
+        for (( i=0; i<nb; i++ )); do
+            [ ${bt[i]} -eq $frame ] || continue
+            x=$(( (bx[i] - 1) * 100 + 50 )); y=$(( (by[i] - 1) * 100 + 50 ))
+            now+="\e[${by[i]};${bx[i]}H\e[1;97m*"
+            for (( k=0; k<16; k++ )); do
+                px[np]=$x; py[np]=$y
+                s=$(( 85 + RANDOM % 30 )); vx[np]=$(( cosv[k] * 125 * s / 10000 )); vy[np]=$(( sinv[k] * 62 * s / 10000 ))
+                pl[np]=$(( 24 + RANDOM % 8 )); pc[np]=${bc[i]}; pch[np]=""; np=$(( np + 1 ))
+                px[np]=$x; py[np]=$y
+                s=$(( 80 + RANDOM % 40 )); vx[np]=$(( cosv[k] * 70 * s / 10000 )); vy[np]=$(( sinv[k] * 35 * s / 10000 ))
+                pl[np]=$(( 18 + RANDOM % 8 )); pc[np]=97; pch[np]=""; np=$(( np + 1 ))
+            done
+        done
+
+        # Confetti from the top (every other frame) for the first 2 seconds or so, in every colour
+        if [ $frame -ge 2 ] && [ $frame -le 36 ] && [ $(( frame % 2 )) -eq 0 ]; then
+            for (( k=0; k<spawn; k++ )); do
+                px[np]=$(( RANDOM % cols * 100 )); py[np]=0
+                vx[np]=$(( RANDOM % 41 - 20 )); vy[np]=$(( 60 + RANDOM % 40 ))
+                pl[np]=$(( 22 + RANDOM % 16 )); pc[np]=${palette[RANDOM % 6]}; pch[np]=${confetti[RANDOM % 6]}; np=$(( np + 1 ))
+            done
+        fi
+
+        # Move everything. Sparks slow down, fall and fade from * to + to · to .; confetti drifts down, swaying, and fades
+        # out on the way.
+        # (Sparks and confetti that have gone are skipped: "first" is the oldest one still going.)
+        live=0
+        while (( first < np && pl[first] == 0 )); do (( first++ )); done
+        for (( k=first; k<np; k++ )); do
+            (( pl[k] != 0 )) || continue
+            (( px[k] += vx[k], py[k] += vy[k], pl[k]-- ))
+            if [ -n "${pch[k]}" ]; then
+                (( vx[k] += RANDOM % 11 - 5, vx[k] > 30 ? vx[k] = 30 : 0, vx[k] < -30 ? vx[k] = -30 : 0 ))
+            else
+                (( vx[k] = vx[k] * 90 / 100, vy[k] = vy[k] * 90 / 100 + 4 ))
+            fi
+            live=1
+            (( col = px[k] / 100 + 1, row = py[k] / 100 + 1 ))
+            (( col < 1 || col > cols || row < 1 || row >= rows )) && continue
+            if [ -n "${pch[k]}" ]; then
+                if   (( pl[k] > 14 )); then ch="\e[1;${pc[k]}m${pch[k]}"
+                elif (( pl[k] > 6 ));  then ch="\e[0;${pc[k]}m${pch[k]}"
+                else ch="\e[2;${pc[k]}m${pch[k]}"
+                fi
+            elif (( pl[k] > 16 )); then ch="\e[1;${pc[k]}m*"
+            elif (( pl[k] > 9 ));    then ch="\e[0;${pc[k]}m+"
+            elif (( pl[k] > 4 ));    then ch="\e[0;${pc[k]}m·"
+            else ch="\e[2;${pc[k]}m."
+            fi
+            now+="\e[${row};${col}H${ch}"
+        done
+
+        # The results, then this frame's sparks and confetti on top
+        printf '\e[?2026h%s%b\e[0m\e[?2026l' "$bg" "$now"
+
+        frame=$(( frame + 1 ))
+        # Stop once every burst has popped, the confetti has stopped and everything has faded or fallen
+        if [ $frame -gt $lastburst ] && [ $frame -gt 36 ] && [ $live -eq 0 ]; then break; fi
+        if read -t 0.05 -n 1 -s -r key; then break; fi
+    done
+    # Leave the results as they were
+    printf '\e[?2026h%s\e[?2026l' "$bg"
+}
+
+# True when this port test found every DigiByte node's port open: at least one passed just now, none failed or hit an
+# error, and no node still has a test waiting (e.g. one that was skipped because it was still starting up)
+dgnt_ports_all_open() {
+    local s any=no
+    for s in "$DGB_MAINNET_PORT_FWD_STATUS" "$DGB_TESTNET_PORT_FWD_STATUS" "$IPFS_PORT_FWD_STATUS_NOW"; do
+        case "$s" in
+            OPEN) any=yes;;
+            "") ;;
+            *) return 1;;
+        esac
+    done
+    [ "$any" = "yes" ] || return 1
+    if [ -n "$DGB_MAINNET_STATUS" ] && [ "$DGB_MAINNET_PORT_TEST_ENABLED" = "YES" ]; then return 1; fi
+    if [ -n "$DGB_TESTNET_STATUS" ] && [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ]; then return 1; fi
+    return 0
+}
+
 # This will run the port test
 port_test() {
+
+# Record what the port tester shows, so fireworks can be drawn over the results if every port is open
+port_test_log=$(mktemp 2>/dev/null)
+if [ -n "$port_test_log" ]; then
+    exec 5>&1
+    exec > >(tee "$port_test_log")
+fi
 
 clear -x
 
@@ -7046,6 +7193,7 @@ PORT_TEST_DATE=$(date +%s)
 
 
 # Reset DigiByte mainnet node port test variables
+IPFS_PORT_FWD_STATUS_NOW=""
 DGB_MAINNET_PORT_TEST_QUERY_CMD=""
 DGB_MAINNET_PORT_FWD_STATUS=""
 DGB_MAINNET_PORT_TEST_ID=""
@@ -7773,6 +7921,7 @@ if [ "$DGA_STATUS" = "running" ] && [ "$IPFS_PORT_TEST_ENABLED" = "YES" ]; then
             IPFS_PORT_TEST_ENABLED="YES"
             sed -i -e "/^IPFS_PORT_TEST_ENABLED=/s|.*|IPFS_PORT_TEST_ENABLED=\"$IPFS_PORT_TEST_ENABLED\"|" $DGNT_SETTINGS_FILE
             IPFS_PORT_FWD_STATUS="CLOSED"
+            IPFS_PORT_FWD_STATUS_NOW="CLOSED"
             sed -i -e "/^IPFS_PORT_FWD_STATUS=/s|.*|IPFS_PORT_FWD_STATUS=\"$IPFS_PORT_FWD_STATUS\"|" $DGNT_SETTINGS_FILE
             IPFS_PORT_TEST_PASS_DATE=""
             sed -i -e "/^IPFS_PORT_TEST_PASS_DATE=/s|.*|IPFS_PORT_TEST_PASS_DATE=|" $DGNT_SETTINGS_FILE
@@ -7810,6 +7959,18 @@ fi
 echo ""
 echo ""
 
+# Stop recording (and give tee a moment to finish), then celebrate if every port is open
+if [ -n "$port_test_log" ]; then
+    exec 1>&5 5>&-
+    sleep 0.2
+    if dgnt_ports_all_open && [ -s "$port_test_log" ]; then
+        sleep 1
+        dgnt_fireworks "$(< "$port_test_log")"
+    fi
+    rm -f "$port_test_log"
+fi
+
+echo ""
 read -t 60 -n 1 -s -r -p "            < Press any key to return to the dashboard. >"
 
 clear -x
