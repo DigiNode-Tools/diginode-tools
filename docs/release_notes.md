@@ -1,6 +1,8 @@
 ## DigiNode Tools Release Notes
 
 ### DigiNode Tools - Unreleased
+
+### DigiNode Tools - Sponsors Preview (2026-12-01)
 Intro: This release gives DigiNode Dashboard a new, more visual look. Bars now show at a glance how full your disk, memory and swap are, how busy each CPU core is, and how hot your Raspberry Pi is running. While your node syncs, a progress bar shows how far it has got, with a rough estimate of how long is left. It's smoother too: it refreshes exactly once a second, responds to a key press straight away, and does far less work in the background. You can also hide your network details and wallet balance before taking a screenshot. And there's a fun little surprise too.
 Announce: 📣 DigiNode Dashboard gets a new look: bars show disk, memory, CPU and temperature at a glance, and a progress bar shows how far a syncing node has got and how long is left. It's smoother too, refreshing exactly once a second. Plus N and W to hide your IPs and wallet balance. #DigiByte #DigiNode
 - Improvement: **Faster DigiNode Dashboard** - DigiNode Dashboard now refreshes exactly once a second, as it was meant to, and responds to a key press straight away. On a Raspberry Pi running a Dual Node, it took nearly 3 seconds to refresh, and paused for longer every few seconds. It also does much less work in the background, and writes to your disk far less often.
