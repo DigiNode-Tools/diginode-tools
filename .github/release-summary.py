@@ -295,7 +295,9 @@ def x_post(version):
     """One post for X: the release header (rotating, as on Telegram), a summary (the Announce line without its emoji
     and hashtags, or else the Intro), #DigiByte and #DigiNode (a word in the summary becomes the hashtag where it
     can, otherwise added at the end), and the blog post link. To fit one post, the last sentence is shortened at its
-    colon or last comma, or dropped, until it fits."""
+    colon or last comma, or dropped, until it fits. For a Sponsors Preview (Olly's format, 2026-12-01): one paragraph,
+    '📣 #DigiNode Tools vX is here!', the summary (whole sentences dropped from the end to fit), '🎁 Sponsors get it
+    today, everyone else 15 Dec.', #DigiByte and the link."""
     try:
         with open(os.path.join(HERE, "announcements.json"), encoding="utf-8") as f:
             headers = json.load(f)["headers"]
@@ -304,8 +306,8 @@ def x_post(version):
         title = f"{header['emoji']} {header['text'].replace('{version}', version)}"
     except Exception:
         title = f"📣 DigiNode Tools v{version} is here!"
-    if PREVIEW_PUBLIC_DAY:
-        title = f"🎁 Sponsors Preview: DigiNode Tools v{version}"
+    if PREVIEW_PUBLIC_DAY:   # Olly's own X post for v26.12.01 is the model: one paragraph, link at the end
+        title = f"📣 #DigiNode Tools v{version} is here!"
 
     summary = release_line(version, "Announce")
     summary = re.sub(r"(?:\s*#\w+)+\s*$", "", summary)        # the hashtags at the end
@@ -317,15 +319,18 @@ def x_post(version):
     def compose(text):
         missing = []
         for tag in X_HASHTAGS:
+            if tag in title:
+                continue
             word = tag[1:]
             # 'DigiByte' anywhere, 'DigiNode' only on its own (not the start of 'DigiNode Tools')
             pattern = rf"(?<![#\w]){word}\b" + (r"(?! Tools)" if word == "DigiNode" else "")
             text, n = re.subn(pattern, tag, text, count=1)
             if not n:
                 missing.append(tag)
-        text = f"{text} {' '.join(missing)}".strip() if missing else text
         if PREVIEW_PUBLIC_DAY:
-            return f"{title}\n\n{text}\n\nSponsors have it today, everyone else on {nice_day(PREVIEW_PUBLIC_DAY, False, True)}.\n\n{link}"
+            when = f"🎁 Sponsors get it today, everyone else {nice_day(PREVIEW_PUBLIC_DAY, False, True)}."
+            return " ".join(filter(None, [title, text, when, " ".join(missing), link]))
+        text = f"{text} {' '.join(missing)}".strip() if missing else text
         return f"{title}\n\n{text}\n\n{link}"
 
     sentences = re.split(r"(?<=[.!?])\s+", summary)
@@ -334,6 +339,18 @@ def x_post(version):
         if x_length(post) <= X_LIMIT or not sentences:
             break
         last = sentences[-1]
+        if PREVIEW_PUBLIC_DAY:
+            # A preview: first end the longest sentence that has one at its last clause (", and ...", ", but ..."),
+            # so its list stays whole; then drop whole sentences from the end
+            clause = re.compile(r",\s+(?:and|but|so|which|while|with)\s")
+            longest = max(range(len(sentences)), key=lambda i: len(sentences[i]) if clause.search(sentences[i]) else -1)
+            m = list(clause.finditer(sentences[longest]))
+            if m:
+                sentences[longest] = sentences[longest][:m[-1].start()].rstrip() + "."
+                continue
+            if len(sentences) > 1:
+                sentences.pop()
+                continue
         # Shorten the last sentence before dropping it: at its colon first (so a list isn't cut short and passed off
         # as complete), else at its last comma
         cut = last.find(":") if ":" in last else max(last.rfind(","), last.rfind(";"))
