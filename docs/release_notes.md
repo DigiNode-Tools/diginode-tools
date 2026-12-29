@@ -1,6 +1,6 @@
 ## DigiNode Tools Release Notes
 
-### DigiNode Tools - Unreleased
+### DigiNode Tools v26.12.01 - 2026-12-29
 Intro: This release gives DigiNode Dashboard a new, more visual look. Bars now show at a glance how full your disk, memory and swap are, how busy each CPU core is, and how hot your Raspberry Pi is running. While your node syncs, a progress bar shows how far it has got, with a rough estimate of how long is left. It's smoother too: it refreshes exactly once a second, responds to a key press straight away, and does far less work in the background. You can also hide your network details and wallet balance before taking a screenshot. And there's a fun little surprise too.
 Announce: 📣 DigiNode Dashboard gets a new look: bars show disk, memory, CPU and temperature at a glance, and a progress bar shows how far a syncing node has got and how long is left. It's smoother too, refreshing exactly once a second. Plus N and W to hide your IPs and wallet balance. #DigiByte #DigiNode
 - Improvement: **Faster DigiNode Dashboard** - DigiNode Dashboard now refreshes exactly once a second, as it was meant to, and responds to a key press straight away. On a Raspberry Pi running a Dual Node, it took nearly 3 seconds to refresh, and paused for longer every few seconds. It also does much less work in the background, and writes to your disk far less often.
@@ -126,9 +126,5 @@ Announce: 📣 Your DigiByte wallets now have a home of their own in DigiNode Se
 - New: Add a few more DigiNode tips.
 - Fix: Argon fan software should now install correctly.
 - Fix: Listening port should no longer display as "null" when the digibyte node itself is not self-reporting its local addresses and port. (It now reverts to getting this from digibyte.conf)
-
-### DigiNode Tools v0.11.2 - 2025-04-22
-- Improvement: The Port Tester now gets re-enabled automatically 24 hours after the test was last successfully passed.
-- Fix: Hopefully the startup error that is occasionally been seen is now fixed.
 
 [View earlier releases](https://github.com/DigiNode-Tools/diginode-tools/blob/main/docs/release_notes_more.md)
