@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-#           Name:  DigiNode Dashboard v26.11.02
+#           Name:  DigiNode Dashboard v26.12.01
 #
 #        Purpose:  Monitor and manage the status of you DigiByte Node and DigiAsset Node.
 #          
@@ -47,8 +47,8 @@
 # The version number should be three numbers seperated by a period
 # Do not change this number or the mechanism for installing updates may no longer work.
 
-DGNT_VER_LOCAL=26.11.02
-# Last Updated: 2026-11-17
+DGNT_VER_LOCAL=26.12.01
+# Last Updated: 2026-12-29
 
 # Convert to a fixed width string of 9 characters to display in the script
 DGNT_VER_LOCAL_FW=$(printf "%-9s" "v$DGNT_VER_LOCAL")
@@ -2211,7 +2211,7 @@ install_required_pkgs() {
 quit_message() {
 
     kill $bg_cpu_stats_pid
-    rm -f "$cpu1_file" "$cpu2_file" "$avg_file"
+    rm -f "$cpu1_file" "$avg_file"
 
     tput rmcup   # Restore the previous screen
     stty echo    # Ensure character echoing is turned on
@@ -2548,7 +2548,7 @@ if [ "$DGB_STATUS" = "running" ] || [ "$DGB_STATUS" = "startingup" ]; then # Onl
     if [ "$DGB_CONNECTIONS" = "" ]; then
         DGB_CONNECTIONS=0
     fi
-    if [ $DGB_CONNECTIONS -le 8 ] && [ "$DGB_NETWORK_CURRENT" != "REGTEST" ]; then # Only show if connection count is less or equal to 8 since it is clearly working with a higher count
+    if [ "${DGB_CONNECTIONS:-0}" -le 8 ] && [ "$DGB_NETWORK_CURRENT" != "REGTEST" ]; then # Only show if connection count is less or equal to 8 since it is clearly working with a higher count
         printf "  ╠════════════════╬════════════════════════════════════════════════════╣\\n"
         if grep -q ^"upnp=1" $DGB_CONF_FILE; then
             printf "  ║ DGB PORT       ║  " && printf "%-26s %24s %-4s\n" "Listening Port: ${txtbylw}${DGB_LISTEN_PORT}${txtrst}" "[ UPnP: Enabled" "]  ║"
@@ -2558,6 +2558,228 @@ if [ "$DGB_STATUS" = "running" ] || [ "$DGB_STATUS" = "startingup" ]; then # Onl
     fi
 fi
 
+}
+
+
+# Read one value from an answer from digibyte-cli into REPLY (empty if it isn't there), without jq. jq takes about
+# 0.1 seconds to start on a Raspberry Pi, and the Dashboard reads several values from each node every second, so using
+# jq made each refresh take well over a second. Only for values at the top level of the answer (numbers, true/false
+# and simple strings): it finds the first "<key>": in the text.
+#
+# Usage: dgb_json_get "$json" <key>    (e.g. dgb_json_get "$mempool" size; echo "$REPLY")
+dgb_json_get() {
+    REPLY=""
+    local re="\"$2\":[[:space:]]*(\"([^\"]*)\"|[-+.eE0-9]+|true|false)"
+    if [[ $1 =~ $re ]]; then
+        REPLY=${BASH_REMATCH[1]}
+        if [[ $REPLY == \"* ]]; then REPLY=${BASH_REMATCH[2]}; fi
+    fi
+}
+
+
+# Get a DigiByte node's peer counts, without jq: sets DGB_PEERS_TOTAL, DGB_PEERS_IN_COUNT and DGB_PEERS_OUT_COUNT
+# (empty if the node doesn't answer). One getnetworkinfo call gives all three on DigiByte Core v8.22 and later; older
+# versions don't have connections_in/out, so their peers are counted from getpeerinfo instead.
+#
+# Usage: get_dgb_peer_counts [-testnet]
+get_dgb_peer_counts() {
+    local info peers
+    DGB_PEERS_TOTAL=""; DGB_PEERS_IN_COUNT=""; DGB_PEERS_OUT_COUNT=""
+    info=$(dgb_cli "$@" getnetworkinfo 2>/dev/null)
+    dgb_json_get "$info" connections;     DGB_PEERS_TOTAL=$REPLY
+    dgb_json_get "$info" connections_in;  DGB_PEERS_IN_COUNT=$REPLY
+    dgb_json_get "$info" connections_out; DGB_PEERS_OUT_COUNT=$REPLY
+    if [ -n "$DGB_PEERS_TOTAL" ] && [ -z "$DGB_PEERS_IN_COUNT" ]; then
+        peers=$(dgb_cli "$@" getpeerinfo 2>/dev/null)
+        DGB_PEERS_IN_COUNT=$(grep -c '"inbound": *true' <<< "$peers")
+        DGB_PEERS_OUT_COUNT=$(grep -c '"inbound": *false' <<< "$peers")
+    fi
+}
+
+
+# A node's uptime and when it started: sets <prefix>_uptime (e.g. "8 days 18 hours 04 minutes 59 seconds"),
+# <prefix>_uptime_seconds, <prefix>_online_since and <prefix>_start_time.
+#
+# DigiByte Core counts its uptime in whole seconds from the moment it started, so its count ticks over at a different
+# point in each second from the Dashboard's clock - asking it every second could now and then show the same number twice
+# and then jump by two. Instead, the node is asked when it started (every 10 seconds, to notice a restart; a change of
+# 2 seconds or less is ignored, as its answer is rounded), and the uptime is worked out from the time on the Dashboard's
+# clock in this frame, so the two always tick together.
+#
+# Usage: get_dgb_node_uptime <dgb|dgb2> [-testnet]
+get_dgb_node_uptime() {
+    local prefix=$1; shift
+    local start_var="${prefix}_start_time" checked_var="${prefix}_start_checked"
+    local start=${!start_var} up new secs
+    if [ -z "$start" ] || [ $(( TIME_NOW_UNIX - ${!checked_var:-0} )) -ge 10 ]; then
+        up=$(dgb_cli "$@" uptime 2>/dev/null)
+        if [[ $up =~ ^[0-9]+$ ]]; then
+            new=$(( TIME_NOW_UNIX - up ))
+            if [ -z "$start" ] || [ $(( new - start )) -gt 2 ] || [ $(( start - new )) -gt 2 ]; then
+                start=$new
+            fi
+            printf -v "$checked_var" '%s' "$TIME_NOW_UNIX"
+        fi
+    fi
+    printf -v "$start_var" '%s' "$start"
+    if [ -z "$start" ]; then
+        printf -v "${prefix}_uptime" '%s' ""
+        printf -v "${prefix}_uptime_seconds" '%s' ""
+        printf -v "${prefix}_online_since" '%s' ""
+        return
+    fi
+    secs=$(( ${dash_shown_at:-$TIME_NOW_UNIX} - start ))
+    [ "$secs" -lt 0 ] && secs=0
+    printf -v "${prefix}_uptime_seconds" '%s' "$secs"
+    printf -v "${prefix}_uptime" '%d days %02d hours %02d minutes %02d seconds' \
+        $(( secs / 86400 )) $(( secs % 86400 / 3600 )) $(( secs % 3600 / 60 )) $(( secs % 60 ))
+    if [ -n "$EPOCHSECONDS" ]; then
+        TZ=UTC printf -v "${prefix}_online_since" '%(%H:%M %d %b %Y %Z)T' "$start"
+    else
+        printf -v "${prefix}_online_since" '%s' "$(date -ud "@$start" +"%H:%M %d %b %Y %Z")"
+    fi
+}
+
+
+# Is one of a node's wallets being rescanned? Sets DGB_RESCAN_Q_PROGRESS (0 to 1), _WALLET and _SECS (empty if none).
+# Asks each loaded wallet with a short time limit, so a busy node can't hold up the Dashboard.
+#
+# Usage: get_dgb_wallet_rescan [-testnet]
+get_dgb_wallet_rescan() {
+    DGB_RESCAN_Q_PROGRESS=""; DGB_RESCAN_Q_WALLET=""; DGB_RESCAN_Q_SECS=""
+    local wallets info rest name scan re_name='"([^"]*)"' re_scan='"scanning":[[:space:]]*\{([^}]*)\}'
+    wallets=$($DGB_CLI -rpcclienttimeout=2 "$@" listwallets 2>/dev/null) || return
+    rest=$wallets
+    while [[ $rest =~ $re_name ]]; do
+        name=${BASH_REMATCH[1]}
+        rest=${rest#*\"$name\"}
+        info=$($DGB_CLI -rpcclienttimeout=2 "$@" -rpcwallet="$name" getwalletinfo 2>/dev/null)
+        if [[ $info =~ $re_scan ]]; then
+            scan=${BASH_REMATCH[1]}
+            dgb_json_get "$scan" progress; DGB_RESCAN_Q_PROGRESS=$REPLY
+            dgb_json_get "$scan" duration; DGB_RESCAN_Q_SECS=$REPLY
+            DGB_RESCAN_Q_WALLET=${name:-default}
+            return
+        fi
+    done
+}
+
+
+# Is a node building one of its indexes? Sets DGB_INDEX_Q_NAME and DGB_INDEX_Q_HEIGHT for the first index that isn't
+# synced (empty if they all are).
+#
+# Usage: get_dgb_index_build [-testnet]
+get_dgb_index_build() {
+    DGB_INDEX_Q_NAME=""; DGB_INDEX_Q_HEIGHT=""
+    local info re='"([^"]+)":[[:space:]]*\{[[:space:]]*"synced":[[:space:]]*false,[[:space:]]*"best_block_height":[[:space:]]*([0-9]+)'
+    info=$($DGB_CLI -rpcclienttimeout=2 "$@" getindexinfo 2>/dev/null) || return
+    if [[ $info =~ $re ]]; then
+        DGB_INDEX_Q_NAME=${BASH_REMATCH[1]}
+        DGB_INDEX_Q_HEIGHT=${BASH_REMATCH[2]}
+    fi
+}
+
+
+# Get a node's onion (Tor) address into REPLY, without jq: the first .onion address in getnetworkinfo's localaddresses
+# (empty if it has none, or the node doesn't answer).
+#
+# Usage: get_dgb_onion_address [-testnet]
+get_dgb_onion_address() {
+    local info re='"address":[[:space:]]*"([a-z2-7]+\.onion)"'
+    info=$(dgb_cli "$@" getnetworkinfo 2>/dev/null)
+    REPLY=""
+    if [[ $info =~ $re ]]; then REPLY=${BASH_REMATCH[1]}; fi
+}
+
+
+# Get a node's mempool, without jq: sets DGB_MEMPOOL_Q_LOADED, _TXES, _BYTES and _TOTALFEE (the fee without trailing
+# zeros, e.g. 0.0012, or 0 - as the Dashboard showed it before).
+#
+# Usage: get_dgb_mempool [-testnet]
+get_dgb_mempool() {
+    local info
+    info=$(dgb_cli "$@" getmempoolinfo 2>/dev/null)
+    dgb_json_get "$info" loaded;    DGB_MEMPOOL_Q_LOADED=$REPLY
+    dgb_json_get "$info" size;      DGB_MEMPOOL_Q_TXES=$REPLY
+    dgb_json_get "$info" bytes;     DGB_MEMPOOL_Q_BYTES=$REPLY
+    dgb_json_get "$info" total_fee; DGB_MEMPOOL_Q_TOTALFEE=$REPLY
+    if [[ $DGB_MEMPOOL_Q_TOTALFEE == *.* ]]; then
+        while [[ $DGB_MEMPOOL_Q_TOTALFEE == *0 ]]; do DGB_MEMPOOL_Q_TOTALFEE=${DGB_MEMPOOL_Q_TOTALFEE%0}; done
+        DGB_MEMPOOL_Q_TOTALFEE=${DGB_MEMPOOL_Q_TOTALFEE%.}
+    fi
+}
+
+
+# A rough estimate of how long a node's sync has left, in REPLY (e.g. "3 days left"; empty if not known yet).
+# Every minute it notes how far the sync has got, keeping the last 16 notes (about 15 minutes), and works out the time
+# left from the speed over that time - once there are at least 10 minutes of notes, and only while it is moving. The
+# notes start again when the stage changes (headers / blocks). Rounded, as the speed varies: days, hours or minutes.
+#
+# Usage: dgb_sync_eta <dgb|dgb2> <stage (e.g. headers or blocks)> <how far it has got> <where it finishes>
+#        (whole numbers, e.g. headers and the network's height, or the sync progress in millionths of a % and 100000000)
+dgb_sync_eta() {
+    local p=$1 stage=$2 now_val=$3 target=$4
+    local stage_var="${p}_eta_stage" times_var="${p}_eta_times" vals_var="${p}_eta_vals" at_var="${p}_eta_at"
+    REPLY=""
+    [[ "$now_val" =~ ^[0-9]+$ && "$target" =~ ^[0-9]+$ ]] || return 0
+    local now=${EPOCHSECONDS:-$(date +%s)}
+    if [ "${!stage_var}" != "$stage" ]; then
+        printf -v "$stage_var" '%s' "$stage"; printf -v "$times_var" '%s' ""; printf -v "$vals_var" '%s' ""; printf -v "$at_var" '%s' "0"
+    fi
+    # A note every minute (the latest 16 kept)
+    if [ $(( now - ${!at_var:-0} )) -ge 60 ]; then
+        printf -v "$at_var" '%s' "$now"
+        local -a t v
+        read -r -a t <<< "${!times_var} $now"
+        read -r -a v <<< "${!vals_var} $now_val"
+        [ "${#t[@]}" -gt 16 ] && { t=("${t[@]: -16}"); v=("${v[@]: -16}"); }
+        printf -v "$times_var" '%s' "${t[*]}"; printf -v "$vals_var" '%s' "${v[*]}"
+    fi
+    # Speed since the oldest note (at least 10 minutes ago)
+    local -a t0 v0
+    read -r -a t0 <<< "${!times_var}"; read -r -a v0 <<< "${!vals_var}"
+    [ "${#t0[@]}" -ge 2 ] || return 0
+    local secs=$(( now - t0[0] )) done_since=$(( now_val - v0[0] )) left=$(( target - now_val ))
+    [ "$secs" -ge 600 ] && [ "$done_since" -gt 0 ] && [ "$left" -gt 0 ] || return 0
+    local eta=$(( left * secs / done_since ))
+    local days=$(( (eta + 43200) / 86400 )) hours=$(( (eta + 1800) / 3600 )) minutes=$(( (eta + 30) / 60 ))
+    if [ "$days" -ge 2 ]; then REPLY="$days days left"
+    elif [ "$hours" -ge 24 ]; then REPLY="1 day left"
+    elif [ "$hours" -ge 2 ]; then REPLY="$hours hrs left"
+    elif [ "$minutes" -ge 60 ]; then REPLY="1 hr left"
+    elif [ "$minutes" -ge 2 ]; then REPLY="$minutes mins left"
+    elif [ "$eta" -ge 30 ]; then REPLY="1 min left"
+    else REPLY="<1 min left"
+    fi
+}
+
+
+# Was the node started to reindex (-reindex or -reindex-chainstate on its command line)? REPLY = YES or NO. Reads the
+# node's process number from its .pid file and its command line from /proc - all within bash, no program started.
+#
+# Usage: dgb_is_reindexing <the node's .pid file>
+dgb_is_reindexing() {
+    REPLY="NO"
+    local pid arg
+    [ -r "$1" ] && read -r pid < "$1" 2>/dev/null
+    [[ "$pid" =~ ^[0-9]+$ ]] && [ -r "/proc/$pid/cmdline" ] || return 0
+    while IFS= read -r -d '' arg; do
+        [[ "$arg" == -reindex* ]] && { REPLY="YES"; return 0; }
+    done < "/proc/$pid/cmdline"
+}
+
+
+# The network's height (number of blocks), as the node's peers report it: the median of their starting heights, so one
+# wrong or dishonest peer can't change it. Prints nothing if no peer reports one.
+#
+# Usage: get_dgb_network_height [-testnet]
+get_dgb_network_height() {
+    dgb_cli "$@" getpeerinfo 2>/dev/null | awk -F: '/"startingheight"/ { h = $2 + 0; if (h > 0) v[n++] = h }
+        END {
+            if (n == 0) exit
+            for (i = 1; i < n; i++) { x = v[i]; j = i - 1; while (j >= 0 && v[j] > x) { v[j + 1] = v[j]; j-- } v[j + 1] = x }
+            print v[int(n / 2)]
+        }'
 }
 
 
@@ -2571,16 +2793,34 @@ fi
 # it has finished its initial block download. (printf turns very small values like 1.8e-07, seen at the start of a
 # sync, into a plain decimal.)
 get_dgb_sync_value() {
-    dgb_cli "$@" getblockchaininfo 2>/dev/null | jq -r '
-        . as $i
-        | (if $i.chain == "test" then
-               (if $i.initialblockdownload == false then 1
-                elif ($i.headers // 0) > 0 then $i.blocks / $i.headers
-                else 0 end)
-           else $i.verificationprogress end) as $v
-        | if $v == null then empty
-          elif ($i.chain == "main" or $i.chain == "test") and $i.initialblockdownload == true and $v > 0.9999 then 0.9999
-          else $v end' 2>/dev/null | awk '{printf "%.8f", $1}'
+    # DGB_SYNC_NETWORK_HEIGHT (optional, set by the caller): the network's height from the node's peers (see
+    # get_dgb_network_height). On testnet, while syncing, the progress is blocks / the higher of that and the headers -
+    # the node's headers are still arriving at the start of a sync, so on their own they make it look further on.
+    local info chain blocks headers progress ibd
+    info=$(dgb_cli "$@" getblockchaininfo 2>/dev/null)
+    [ -z "$info" ] && return
+    dgb_json_get "$info" chain;                chain=$REPLY
+    dgb_json_get "$info" blocks;               blocks=$REPLY
+    dgb_json_get "$info" headers;              headers=$REPLY
+    dgb_json_get "$info" verificationprogress; progress=$REPLY
+    dgb_json_get "$info" initialblockdownload; ibd=$REPLY
+    awk -v chain="$chain" -v blocks="$blocks" -v headers="$headers" -v network="${DGB_SYNC_NETWORK_HEIGHT:-0}" -v showheaders="${DGB_SYNC_SHOW_HEADERS:-NO}" -v progress="$progress" -v ibd="$ibd" 'BEGIN {
+        if (chain == "test") {
+            if (ibd == "false") v = 1
+            else {
+                target = headers + 0
+                if (network + 0 > target) target = network + 0
+                if (target > 0) v = (blocks + 0) / target
+                else v = 0
+            }
+        } else {
+            if (progress == "") exit
+            v = progress + 0
+        }
+        if ((chain == "main" || chain == "test") && ibd == "true" && v > 0.9999) v = 0.9999
+        printf "%.8f", v
+        if (showheaders == "YES") printf " %d", headers + 0
+    }'
 }
 
 
@@ -2615,52 +2855,32 @@ check_digibyte_update() {
 }
 
 # Function to gather CPU stats in the background
+# Background job, started by the Dashboard: measures each core's usage over one second, again and again, so the CPU USAGE
+# row has a fresh figure every second. It stops by itself as soon as the Dashboard is no longer running ($$ is the
+# Dashboard's own process; kill -0 only checks it exists, and is part of bash), so it can never be left behind.
 get_cpu_stats() {
-    while true; do
-        stats=$(mpstat -P ALL 1 1 | awk '/Average:/ && $2 ~ /[0-9]/ {print $2, 100-$NF}')
+    local dashboard_pid=$$
+    while kill -0 "$dashboard_pid" 2>/dev/null; do
+        # One awk works out every core's usage (rounded to a whole %); the rest is done in bash, so no programs are
+        # started for each core
+        stats=$(mpstat -P ALL 1 1 | awk '/Average:/ && $2 ~ /[0-9]/ {printf "%s %.0f\n", $2, 100-$NF}')
 
-        num_cores=$(echo "$stats" | wc -l)
-        split_point=$(( (num_cores + 1) / 2 ))
-
-        cpu_usage_1=""
-        cpu_usage_2=""
+        # Each core's usage as a list (e.g. "25 35 26 33") and the average across all cores
+        num_cores=0
         total_usage=0
-        counter=1
-
-        while IFS= read -r line; do
-            core=$(echo "$line" | awk '{print $1}')
-            usage=$(echo "$line" | awk '{printf "%.0f", $2}')
-            usage_length=${#usage}
-            
-            total_usage=$(echo "$total_usage + $usage" | bc)
-
-            if [ "$counter" -le "$split_point" ]; then
-                if [ "$usage_length" -lt 2 ]; then  # Under 10%
-                    cpu_usage_1+="#${core}: ${usage}%    "
-                elif [ "$usage_length" -lt 3 ]; then  # 10% to 99%
-                    cpu_usage_1+="#${core}: ${usage}%   "
-                else
-                    cpu_usage_1+="#${core}: ${usage}%  " # Exactly 100%
-                fi
-            else
-                if [ "$usage_length" -lt 2 ]; then  # Under 10%
-                    cpu_usage_2+="#${core}: ${usage}%    "
-                elif [ "$usage_length" -lt 3 ]; then  # 10% to 99%
-                    cpu_usage_2+="#${core}: ${usage}%   "
-                else
-                    cpu_usage_2+="#${core}: ${usage}%  " # Exactly 100%
-                fi
-            fi
-
-            counter=$((counter + 1))
+        core_usages=""
+        while read -r core usage; do
+            [ -z "$core" ] && continue
+            num_cores=$((num_cores + 1))
+            total_usage=$((total_usage + usage))
+            core_usages+="${usage} "
         done <<< "$stats"
 
-        average_usage=$(echo "scale=0; $total_usage / $num_cores" | bc)
+        average_usage=0
+        [ "$num_cores" -gt 0 ] && average_usage=$((total_usage / num_cores))
 
-        echo "$cpu_usage_1" > "$cpu1_file"
-        echo "$cpu_usage_2" > "$cpu2_file"
+        echo "${core_usages% }" > "$cpu1_file"
         echo "$average_usage" > "$avg_file"
-        sleep 0.95
     done
 }
 
@@ -2875,6 +3095,8 @@ pre_loop() {
           is_dgb_live_query=$($DGB_CLI $DGB_CLI_PROBE_TIMEOUT getblockcount 2>&1 1>/dev/null)
           if [ "$is_dgb_live_query" != "" ]; then
               DGB_ERROR_MSG=$(echo $is_dgb_live_query | cut -d ':' -f3)
+              # (a node turning requests away because its request queue is full is busy, not starting up)
+              [[ "${DGB_ERROR_MSG,,}" == *"work queue"* ]] && DGB_ERROR_MSG="Busy - waiting for it to respond..."
               clean_dgb_error_msg
           else
               DGB_STATUS="running"
@@ -2910,6 +3132,8 @@ pre_loop() {
           is_dgb2_live_query=$($DGB_CLI $DGB_CLI_PROBE_TIMEOUT -testnet getblockcount 2>&1 1>/dev/null)
           if [ "$is_dgb2_live_query" != "" ]; then
               DGB2_ERROR_MSG=$(echo $is_dgb2_live_query | cut -d ':' -f3)
+              # (a node turning requests away because its request queue is full is busy, not starting up)
+              [[ "${DGB2_ERROR_MSG,,}" == *"work queue"* ]] && DGB2_ERROR_MSG="Busy - waiting for it to respond..."
               clean_dgb_error_msg
           else
               DGB2_STATUS="running"
@@ -3325,7 +3549,6 @@ pre_loop() {
 
     # Paths for temporary files to store CPU usage values
     cpu1_file=$(mktemp)
-    cpu2_file=$(mktemp)
     avg_file=$(mktemp)
 
     # Start the get_cpu_stats function in the background
@@ -3402,8 +3625,20 @@ get_dgnt_local_version() {
 
 status_loop() {
 
+# If the SSH connection drops (hang-up) or the Dashboard is told to stop, exit properly - quit_message (the EXIT trap)
+# then stops the CPU usage job and tidies up - rather than carrying on with no terminal.
+trap 'exit 129' HUP
+trap 'exit 143' TERM
+
 while :
 do
+
+# The terminal has gone (e.g. the SSH connection dropped without a hang-up reaching us): stop, rather than keep running
+# in the background with nobody watching. (Opening /dev/tty fails once the terminal has gone; no program is started.)
+if ! { true > /dev/tty; } 2>/dev/null; then
+    exit 129
+fi
+
 
 # Optional loop counter - useful for debugging
 # echo "Loop Count: $loopcounter"
@@ -3434,16 +3669,54 @@ fi
 #    UPDATE EVERY 1 SECOND - HARDWARE
 # ------------------------------------------------------------------------------
 
-# Update timenow variable with current time
-TIME_NOW=$(date -u +"%A, %d %B %Y %H:%M:%S %Z")
-TIME_NOW_UNIX=$(date +%s)
+# Update timenow variable with current time. Each frame is shown at the start of the second its clock shows (see the
+# wait at the end of the loop): normally the second after the last frame shown, so no second is ever skipped. Straight
+# after a key press, the frame is shown at once with the current second. If the Dashboard has fallen behind (e.g. a
+# refresh took over a second), it catches up with the current second. (bash 5 and later work this out themselves;
+# older bash uses date and shows each frame straight away.)
+dash_shown_at=""
+if [ -n "$EPOCHSECONDS" ]; then
+    TIME_NOW_UNIX=$EPOCHSECONDS
+    if [ "$dash_show_now" = "YES" ] || [ -z "$dash_last_shown" ]; then
+        dash_shown_at=$TIME_NOW_UNIX
+        [ -n "$dash_last_shown" ] && [ "$dash_last_shown" -gt "$dash_shown_at" ] && dash_shown_at=$dash_last_shown
+    else
+        dash_shown_at=$(( dash_last_shown + 1 ))
+        [ "$dash_shown_at" -lt "$TIME_NOW_UNIX" ] && dash_shown_at=$TIME_NOW_UNIX
+        [ "$dash_shown_at" -gt $(( TIME_NOW_UNIX + 1 )) ] && dash_shown_at=$(( TIME_NOW_UNIX + 1 ))
+    fi
+    TZ=UTC printf -v TIME_NOW '%(%A, %d %B %Y %H:%M:%S %Z)T' "$dash_shown_at"
+else
+    TIME_NOW=$(date -u +"%A, %d %B %Y %H:%M:%S %Z")
+    TIME_NOW_UNIX=$(date +%s)
+fi
 loopcounter=$((loopcounter+1))
 
 # Get current memory usage
-RAMUSED_HR=$(free --mega -h | tr -s ' ' | sed '/^Mem/!d' | cut -d" " -f3)
-RAMAVAIL_HR=$(free --mega -h | tr -s ' ' | sed '/^Mem/!d' | cut -d" " -f6)
-SWAPUSED_HR=$(free --mega -h | tr -s ' ' | sed '/^Swap/!d' | cut -d" " -f3)
-SWAPAVAIL_HR=$(free --mega -h | tr -s ' ' | sed '/^Swap/!d' | cut -d" " -f4)
+# (one call to free; "free" memory is the available column - memory used for caching is given back when needed)
+while read -r free_label free_total free_used free_free free_shared free_cache free_avail; do
+    case "$free_label" in
+        Mem:)  RAMUSED_HR=$free_used;  RAMAVAIL_HR=$free_avail ;;
+        Swap:) SWAPUSED_HR=$free_used; SWAPAVAIL_HR=$free_free ;;
+    esac
+done < <(free --mega -h)
+
+# Memory and swap used, in % (for the usage bars) - read from /proc/meminfo by bash itself, no program started.
+# Used memory = total - available, as free works it out.
+RAM_USED_PERC=""; SWAP_USED_PERC=""
+mi_mt=0; mi_ma=0; mi_st=0; mi_sf=0
+if [ -r /proc/meminfo ]; then
+    while read -r mi_key mi_val _; do
+        case "$mi_key" in
+            MemTotal:) mi_mt=$mi_val ;;
+            MemAvailable:) mi_ma=$mi_val ;;
+            SwapTotal:) mi_st=$mi_val ;;
+            SwapFree:) mi_sf=$mi_val ;;
+        esac
+    done < /proc/meminfo
+    [ "$mi_mt" -gt 0 ] && RAM_USED_PERC=$(( (mi_mt - mi_ma) * 100 / mi_mt ))
+    [ "$mi_st" -gt 0 ] && SWAP_USED_PERC=$(( (mi_st - mi_sf) * 100 / mi_st ))
+fi
 
 # Get current system temp
 temperature=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)
@@ -3513,18 +3786,31 @@ if [ $DGB_STATUS != "not_detected" ]; then
 
     # Quick check that the node is answering. If it is running but too busy to answer in time (e.g. while syncing),
     # show that it is busy and don't ask it anything else this time round, so the Dashboard doesn't appear frozen.
+    #
+    # Grace period: while a node syncs it is often too busy to answer for a second or so (a time-out, or its request queue
+    # is full and it turns requests away - "work queue depth exceeded"). If it was answering before, keep
+    # showing its last figures (ask it nothing else this time) until it hasn't answered for 10 seconds in a row - only then
+    # show it as busy. Otherwise the screen flickers between the node's figures and "not responding".
     dgb_busy_now="NO"
+    dgb_hold="NO"
     if [ "$DGB_STATUS" = "running" ]; then
         dgb_probe=$($DGB_CLI $DGB_CLI_PROBE_TIMEOUT getblockcount 2>&1)
-        if [[ "$dgb_probe" == *"timeout reached"* ]]; then
-            dgb_busy_now="YES"
-            DGB_STATUS="startingup"
-            DGB_ERROR_MSG="Busy - waiting for it to respond..."
+        if [[ "$dgb_probe" =~ ^[0-9]+$ ]]; then
+            dgb_unanswered_since=""
+        else
+            [ -z "$dgb_unanswered_since" ] && dgb_unanswered_since=$SECONDS
+            if [ -n "$DGB_BLOCKCOUNT_LOCAL" ] && [ "$dgb_was_answering" = "YES" ] && [ $(( SECONDS - dgb_unanswered_since )) -lt 10 ]; then
+                dgb_hold="YES"
+            elif [[ "$dgb_probe" == *"timeout"* ]] || [[ "${dgb_probe,,}" == *"work queue"* ]]; then
+                dgb_busy_now="YES"
+                DGB_STATUS="startingup"
+                DGB_ERROR_MSG="Busy - waiting for it to respond..."
+            fi
         fi
     fi
 
-    # If we think the blockchain is running, check the blockcount
-    if [ "$DGB_STATUS" = "running" ]; then
+    # If we think the blockchain is running, check the blockcount (not while holding its last figures, see above)
+    if [ "$DGB_STATUS" = "running" ] && [ "$dgb_hold" != "YES" ]; then
 
         # If the blockchain is not yet synced, get blockcount
         if [ "$DGB_BLOCKSYNC_PROGRESS" = "" ] || [ "$DGB_BLOCKSYNC_PROGRESS" = "notsynced" ]; then
@@ -3556,14 +3842,29 @@ if [ $DGB_STATUS != "not_detected" ]; then
 fi
 
 # THE REST OF THIS ONLY RUNS NOTE IF THE PRIMARY DIGIBYTE NODE IS RUNNING
+# (While holding its last figures, only the uptime moves on - worked out from its start time, without asking it.)
+if [ "$DGB_STATUS" = "running" ] && [ "$dgb_hold" = "YES" ]; then
+    dgb_start_checked=$TIME_NOW_UNIX
+    get_dgb_node_uptime dgb
+fi
 
-if [ "$DGB_STATUS" = "running" ]; then
+if [ "$DGB_STATUS" = "running" ] && [ "$dgb_hold" != "YES" ]; then
 
   # This will update the blockchain sync progress every second until it is fully synced
   if [ "$DGB_BLOCKSYNC_PROGRESS" = "notsynced" ] || [ "$DGB_BLOCKSYNC_PROGRESS" = "" ]; then
 
+    # The network's height from the peers (every 30 seconds while syncing - for the headers stage of the sync, and on
+    # testnet for the progress too, see get_dgb_sync_value)
+    if [ $(( SECONDS - ${dgb_network_height_at:--100} )) -ge 30 ]; then
+        dgb_network_height_at=$SECONDS
+        DGB_NETWORK_HEIGHT=$(get_dgb_network_height)
+        dgb_is_reindexing "$DGB_SETTINGS_LOCATION/digibyted.pid"; DGB_REINDEXING=$REPLY
+    fi
+
     # Get the DigiByte Core sync progress (mainnet, testnet, regtest, signet)
-    DGB_BLOCKSYNC_VALUE_QUERY=$(get_dgb_sync_value)
+    dgb_sync_out=$(DGB_SYNC_NETWORK_HEIGHT=$DGB_NETWORK_HEIGHT DGB_SYNC_SHOW_HEADERS=YES get_dgb_sync_value)
+    DGB_BLOCKSYNC_VALUE_QUERY=${dgb_sync_out%% *}
+    DGB_HEADERS=""; [[ "$dgb_sync_out" == *" "* ]] && DGB_HEADERS=${dgb_sync_out#* }
  
     # Is the returned value numerical?
     re='^[0-9]+([.][0-9]+)?$'
@@ -3571,11 +3872,26 @@ if [ "$DGB_STATUS" = "running" ]; then
        DGB_BLOCKSYNC_VALUE_QUERY=""
     fi
 
-    # Only update the variable, if a new value is found
+    # Only update the variable, if a new value is found (saved to diginode.settings once a minute, not every second -
+    # a sync takes days, and the saved value is only used when the Dashboard starts)
     if [ "$DGB_BLOCKSYNC_VALUE_QUERY" != "" ]; then
        DGB_BLOCKSYNC_VALUE=$DGB_BLOCKSYNC_VALUE_QUERY
-       sed -i -e "/^DGB_BLOCKSYNC_VALUE=/s|.*|DGB_BLOCKSYNC_VALUE=\"$DGB_BLOCKSYNC_VALUE\"|" $DGNT_SETTINGS_FILE
+       if [ $(( SECONDS - ${dgb_sync_saved:--100} )) -ge 60 ]; then
+           dgb_sync_saved=$SECONDS
+           sed -i -e "/^DGB_BLOCKSYNC_VALUE=/s|.*|DGB_BLOCKSYNC_VALUE=\"$DGB_BLOCKSYNC_VALUE\"|" $DGNT_SETTINGS_FILE
+       fi
     fi
+
+    # Time left (a rough estimate, for the SYNC HEADERS / SYNC BLOCKS row): headers while the headers are arriving,
+    # otherwise the sync progress (in millionths of a %)
+    if [[ "$DGB_NETWORK_HEIGHT" =~ ^[0-9]+$ ]] && [[ "$DGB_HEADERS" =~ ^[0-9]+$ ]] && [ "$DGB_REINDEXING" != "YES" ] && [ "$DGB_HEADERS" -lt $(( DGB_NETWORK_HEIGHT - 100 )) ]; then
+        dgb_sync_eta dgb headers "$DGB_HEADERS" "$DGB_NETWORK_HEIGHT"
+    elif [[ "$DGB_BLOCKSYNC_VALUE" =~ ^([0-9]+)\.([0-9]{8})$ ]]; then
+        dgb_sync_eta dgb blocks $(( BASH_REMATCH[1] * 100000000 + 10#${BASH_REMATCH[2]} )) 100000000
+    else
+        REPLY=""
+    fi
+    DGB_SYNC_ETA=$REPLY
 
     # Calculate blockchain sync percentage
     if [ "$DGB_BLOCKSYNC_VALUE" = "" ] || [ "$DGB_BLOCKSYNC_VALUE" = "0" ]; then
@@ -3597,14 +3913,13 @@ if [ "$DGB_STATUS" = "running" ]; then
 
   # query mempool data if the blockchain is synced and mempool feature is enabled
   if [[ ( "$DGB_BLOCKSYNC_PROGRESS" = "synced" && "$SM_DISPLAY_MAINNET_MEMPOOL" = "YES" && "$DGB_NETWORK_CURRENT" = "MAINNET" ) || ( "$DGB_BLOCKSYNC_PROGRESS" = "synced" && "$SM_DISPLAY_TESTNET_MEMPOOL" = "YES" && "$DGB_NETWORK_CURRENT" = "TESTNET" ) ]]; then
-    DGB_MEMPOOL_QUERY=$(dgb_cli getmempoolinfo 2>/dev/null)
-
-    DGB_MEMPOOL_LOADED=$(echo $DGB_MEMPOOL_QUERY 2>/dev/null | jq '.loaded' 2>/dev/null)
+    get_dgb_mempool
+    DGB_MEMPOOL_LOADED=$DGB_MEMPOOL_Q_LOADED
  
     if [ "$DGB_MEMPOOL_LOADED" = true ]; then
-        DGB_MEMPOOL_TXES=$(echo $DGB_MEMPOOL_QUERY 2>/dev/null | jq '.size' 2>/dev/null)
-        DGB_MEMPOOL_BYTES=$(echo $DGB_MEMPOOL_QUERY 2>/dev/null | jq '.bytes' 2>/dev/null)
-        DGB_MEMPOOL_TOTALFEE=$(echo $DGB_MEMPOOL_QUERY 2>/dev/null | jq '.total_fee' 2>/dev/null)
+        DGB_MEMPOOL_TXES=$DGB_MEMPOOL_Q_TXES
+        DGB_MEMPOOL_BYTES=$DGB_MEMPOOL_Q_BYTES
+        DGB_MEMPOOL_TOTALFEE=$DGB_MEMPOOL_Q_TOTALFEE
 
         # The display counter will hide the mempool data if there are no transactions present at launch or after there 
         # have not been any for x seconds (where x is set by the SM_MEMPOOL_DISPLAY_TIMEOUT variable in diginode.settings).
@@ -3624,31 +3939,38 @@ if [ "$DGB_STATUS" = "running" ]; then
     fi
   fi
 
-  # Get primary DigiByted Node Uptime
-  dgb_uptime_seconds=$(dgb_cli uptime 2>/dev/null)
-  dgb_uptime=$(eval "echo $(date -ud "@$dgb_uptime_seconds" +'$((%s/3600/24)) days %H hours %M minutes %S seconds')")
+  # Get primary DigiByted Node Uptime (and when it was first online)
+  get_dgb_node_uptime dgb
 
-  # Calculate when it was first online
-  current_time=$(date -u +"%s")
-  dgb_start_time=$((current_time - dgb_uptime_seconds))
-  dgb_online_since=$(date -ud "@$dgb_start_time" +"%H:%M %d %b %Y %Z")
+  # A wallet being rescanned (checked every 3 seconds), or an index being built on a synced node (every 10 seconds)
+  if [ $(( SECONDS - ${dgb_rescan_checked:--100} )) -ge 3 ]; then
+      dgb_rescan_checked=$SECONDS
+      get_dgb_wallet_rescan
+      DGB_RESCAN_PROGRESS=$DGB_RESCAN_Q_PROGRESS; DGB_RESCAN_WALLET=$DGB_RESCAN_Q_WALLET; DGB_RESCAN_SECS=$DGB_RESCAN_Q_SECS
+  fi
+  if [ "$DGB_BLOCKSYNC_PROGRESS" = "synced" ] && [ $(( SECONDS - ${dgb_index_checked:--100} )) -ge 10 ]; then
+      dgb_index_checked=$SECONDS
+      get_dgb_index_build
+      DGB_INDEX_NAME=$DGB_INDEX_Q_NAME; DGB_INDEX_HEIGHT=$DGB_INDEX_Q_HEIGHT
+  elif [ "$DGB_BLOCKSYNC_PROGRESS" != "synced" ]; then
+      DGB_INDEX_NAME=""
+  fi
 
   # Show port warning if connections are less than or equal to 7
-  DGB_CONNECTIONS=$(dgb_cli getconnectioncount 2>/dev/null)
-  if [ $DGB_CONNECTIONS -le 8 ]; then
+  # (one getnetworkinfo call gives the total and the in/out counts)
+  get_dgb_peer_counts
+  [ -n "$DGB_PEERS_TOTAL" ] && DGB_CONNECTIONS=$DGB_PEERS_TOTAL    # (keep the last count if the node didn't answer)
+  if [ "${DGB_CONNECTIONS:-0}" -le 8 ]; then
     DGB_CONNECTIONS_MSG="Warning: Low Connections!"
   fi
-  if [ $DGB_CONNECTIONS -ge 9 ]; then
+  if [ "${DGB_CONNECTIONS:-0}" -ge 9 ]; then
     DGB_CONNECTIONS_MSG="Max: $DGB_MAXCONNECTIONS"
   fi
 
   # Lookup incoming and outgoing connections
-  if [ $DGB_CONNECTIONS != "" ]; then
-    DGB_PEERS=$(digibyte-cli getpeerinfo)
-
-    # Count inbound and outbound using the saved JSON
-    DGB_PEERS_IN=$(echo "$DGB_PEERS" | jq '[.[] | select(.inbound == true)] | length')
-    DGB_PEERS_OUT=$(echo "$DGB_PEERS" | jq '[.[] | select(.inbound == false)] | length')
+  if [ "$DGB_CONNECTIONS" != "" ]; then
+    [ -n "$DGB_PEERS_IN_COUNT" ] && DGB_PEERS_IN=$DGB_PEERS_IN_COUNT
+    [ -n "$DGB_PEERS_OUT_COUNT" ] && DGB_PEERS_OUT=$DGB_PEERS_OUT_COUNT
 
   fi
 
@@ -3677,18 +3999,31 @@ if [ $DGB2_STATUS != "not_detected" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
 
     # Quick check that the node is answering. If it is running but too busy to answer in time (e.g. while syncing),
     # show that it is busy and don't ask it anything else this time round, so the Dashboard doesn't appear frozen.
+    #
+    # Grace period: while a node syncs it is often too busy to answer for a second or so (a time-out, or its request queue
+    # is full and it turns requests away - "work queue depth exceeded"). If it was answering before, keep
+    # showing its last figures (ask it nothing else this time) until it hasn't answered for 10 seconds in a row - only then
+    # show it as busy. Otherwise the screen flickers between the node's figures and "not responding".
     dgb2_busy_now="NO"
+    dgb2_hold="NO"
     if [ "$DGB2_STATUS" = "running" ]; then
         dgb2_probe=$($DGB_CLI $DGB_CLI_PROBE_TIMEOUT -testnet getblockcount 2>&1)
-        if [[ "$dgb2_probe" == *"timeout reached"* ]]; then
-            dgb2_busy_now="YES"
-            DGB2_STATUS="startingup"
-            DGB2_ERROR_MSG="Busy - waiting for it to respond..."
+        if [[ "$dgb2_probe" =~ ^[0-9]+$ ]]; then
+            dgb2_unanswered_since=""
+        else
+            [ -z "$dgb2_unanswered_since" ] && dgb2_unanswered_since=$SECONDS
+            if [ -n "$DGB2_BLOCKCOUNT_LOCAL" ] && [ "$dgb2_was_answering" = "YES" ] && [ $(( SECONDS - dgb2_unanswered_since )) -lt 10 ]; then
+                dgb2_hold="YES"
+            elif [[ "$dgb2_probe" == *"timeout"* ]] || [[ "${dgb2_probe,,}" == *"work queue"* ]]; then
+                dgb2_busy_now="YES"
+                DGB2_STATUS="startingup"
+                DGB2_ERROR_MSG="Busy - waiting for it to respond..."
+            fi
         fi
     fi
 
-    # If we think the secondary blockchain is running, check the blockcount
-    if [ "$DGB2_STATUS" = "running" ]; then
+    # If we think the secondary blockchain is running, check the blockcount (not while holding its last figures, see above)
+    if [ "$DGB2_STATUS" = "running" ] && [ "$dgb2_hold" != "YES" ]; then
 
         # If the blockchain is not yet synced, get blockcount
         if [ "$DGB2_BLOCKSYNC_PROGRESS" = "" ] || [ "$DGB2_BLOCKSYNC_PROGRESS" = "notsynced" ]; then
@@ -3720,14 +4055,27 @@ if [ $DGB2_STATUS != "not_detected" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
 fi
 
 # THE REST OF THIS ONLY RUNS NOTE IF THE SECONDARY DIGIBYTE NODE IS RUNNING
+# (While holding its last figures, only the uptime moves on - worked out from its start time, without asking it.)
+if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ] && [ "$dgb2_hold" = "YES" ]; then
+    dgb2_start_checked=$TIME_NOW_UNIX
+    get_dgb_node_uptime dgb2 -testnet
+fi
 
-if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
+if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ] && [ "$dgb2_hold" != "YES" ]; then
 
   # This will update the blockchain sync progress every second until it is fully synced
   if [ "$DGB2_BLOCKSYNC_PROGRESS" = "notsynced" ] || [ "$DGB2_BLOCKSYNC_PROGRESS" = "" ]; then
 
     # Get the testnet sync progress
-    DGB2_BLOCKSYNC_VALUE_QUERY=$(get_dgb_sync_value -testnet)
+    # The network's height from the peers (every 30 seconds while syncing - see get_dgb_sync_value)
+    if [ $(( SECONDS - ${dgb2_network_height_at:--100} )) -ge 30 ]; then
+        dgb2_network_height_at=$SECONDS
+        DGB2_NETWORK_HEIGHT=$(get_dgb_network_height -testnet)
+        dgb_is_reindexing "$DGB_SETTINGS_LOCATION/digibyted-testnet.pid"; DGB2_REINDEXING=$REPLY
+    fi
+    dgb2_sync_out=$(DGB_SYNC_NETWORK_HEIGHT=$DGB2_NETWORK_HEIGHT DGB_SYNC_SHOW_HEADERS=YES get_dgb_sync_value -testnet)
+    DGB2_BLOCKSYNC_VALUE_QUERY=${dgb2_sync_out%% *}
+    DGB2_HEADERS=""; [[ "$dgb2_sync_out" == *" "* ]] && DGB2_HEADERS=${dgb2_sync_out#* }
  
     # Is the returned value numerical?
     re='^[0-9]+([.][0-9]+)?$'
@@ -3735,11 +4083,26 @@ if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
        DGB2_BLOCKSYNC_VALUE_QUERY=""
     fi
 
-    # Only update the variable, if a new value is found
+    # Only update the variable, if a new value is found (saved to diginode.settings once a minute, not every second -
+    # a sync takes days, and the saved value is only used when the Dashboard starts)
     if [ "$DGB2_BLOCKSYNC_VALUE_QUERY" != "" ]; then
        DGB2_BLOCKSYNC_VALUE=$DGB2_BLOCKSYNC_VALUE_QUERY
-       sed -i -e "/^DGB2_BLOCKSYNC_VALUE=/s|.*|DGB2_BLOCKSYNC_VALUE=\"$DGB2_BLOCKSYNC_VALUE\"|" $DGNT_SETTINGS_FILE
+       if [ $(( SECONDS - ${dgb2_sync_saved:--100} )) -ge 60 ]; then
+           dgb2_sync_saved=$SECONDS
+           sed -i -e "/^DGB2_BLOCKSYNC_VALUE=/s|.*|DGB2_BLOCKSYNC_VALUE=\"$DGB2_BLOCKSYNC_VALUE\"|" $DGNT_SETTINGS_FILE
+       fi
     fi
+
+    # Time left (a rough estimate, for the SYNC HEADERS / SYNC BLOCKS row): headers while the headers are arriving,
+    # otherwise the sync progress (in millionths of a %)
+    if [[ "$DGB2_NETWORK_HEIGHT" =~ ^[0-9]+$ ]] && [[ "$DGB2_HEADERS" =~ ^[0-9]+$ ]] && [ "$DGB2_REINDEXING" != "YES" ] && [ "$DGB2_HEADERS" -lt $(( DGB2_NETWORK_HEIGHT - 100 )) ]; then
+        dgb_sync_eta dgb2 headers "$DGB2_HEADERS" "$DGB2_NETWORK_HEIGHT"
+    elif [[ "$DGB2_BLOCKSYNC_VALUE" =~ ^([0-9]+)\.([0-9]{8})$ ]]; then
+        dgb_sync_eta dgb2 blocks $(( BASH_REMATCH[1] * 100000000 + 10#${BASH_REMATCH[2]} )) 100000000
+    else
+        REPLY=""
+    fi
+    DGB2_SYNC_ETA=$REPLY
 
     # Calculate blockchain sync percentage
     if [ "$DGB2_BLOCKSYNC_VALUE" = "" ] || [ "$DGB2_BLOCKSYNC_VALUE" = "0" ]; then
@@ -3761,14 +4124,13 @@ if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
 
     # query mempool data if the testnet blockchain is synced and mempool feature is enabled
       if [[ "$DGB2_BLOCKSYNC_PROGRESS" = "synced" && "$SM_DISPLAY_TESTNET_MEMPOOL" = "YES" ]]; then
-        DGB2_MEMPOOL_QUERY=$(dgb_cli -testnet getmempoolinfo 2>/dev/null)
-
-        DGB2_MEMPOOL_LOADED=$(echo $DGB2_MEMPOOL_QUERY 2>/dev/null | jq '.loaded' 2>/dev/null)
+        get_dgb_mempool -testnet
+        DGB2_MEMPOOL_LOADED=$DGB_MEMPOOL_Q_LOADED
      
         if [ "$DGB2_MEMPOOL_LOADED" = true ]; then
-            DGB2_MEMPOOL_TXES=$(echo $DGB2_MEMPOOL_QUERY 2>/dev/null | jq '.size' 2>/dev/null)
-            DGB2_MEMPOOL_BYTES=$(echo $DGB2_MEMPOOL_QUERY 2>/dev/null | jq '.bytes' 2>/dev/null)
-            DGB2_MEMPOOL_TOTALFEE=$(echo $DGB2_MEMPOOL_QUERY 2>/dev/null | jq '.total_fee' 2>/dev/null)
+            DGB2_MEMPOOL_TXES=$DGB_MEMPOOL_Q_TXES
+            DGB2_MEMPOOL_BYTES=$DGB_MEMPOOL_Q_BYTES
+            DGB2_MEMPOOL_TOTALFEE=$DGB_MEMPOOL_Q_TOTALFEE
 
             # The display counter will hide the mempool data if there are no transactions present at launch or after there 
             # have not been any for x seconds (where x is set by the SM_MEMPOOL_DISPLAY_TIMEOUT variable in diginode.settings).
@@ -3790,35 +4152,50 @@ if [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
         fi
       fi
 
-  # Get secondary DigiByted Node Uptime
-  dgb2_uptime_seconds=$(dgb_cli -testnet uptime 2>/dev/null)
-  dgb2_uptime=$(eval "echo $(date -ud "@$dgb2_uptime_seconds" +'$((%s/3600/24)) days %H hours %M minutes %S seconds')")
+  # Get secondary DigiByted Node Uptime (and when it was first online)
+  get_dgb_node_uptime dgb2 -testnet
 
-  # Calculate when it was first online
-  current_time=$(date -u +"%s")
-  dgb2_start_time=$((current_time - dgb2_uptime_seconds))
-  dgb2_online_since=$(date -ud "@$dgb2_start_time" +"%H:%M %d %b %Y %Z")
+  # A wallet being rescanned (checked every 3 seconds), or an index being built on a synced node (every 10 seconds)
+  if [ $(( SECONDS - ${dgb2_rescan_checked:--100} )) -ge 3 ]; then
+      dgb2_rescan_checked=$SECONDS
+      get_dgb_wallet_rescan -testnet
+      DGB2_RESCAN_PROGRESS=$DGB_RESCAN_Q_PROGRESS; DGB2_RESCAN_WALLET=$DGB_RESCAN_Q_WALLET; DGB2_RESCAN_SECS=$DGB_RESCAN_Q_SECS
+  fi
+  if [ "$DGB2_BLOCKSYNC_PROGRESS" = "synced" ] && [ $(( SECONDS - ${dgb2_index_checked:--100} )) -ge 10 ]; then
+      dgb2_index_checked=$SECONDS
+      get_dgb_index_build -testnet
+      DGB2_INDEX_NAME=$DGB_INDEX_Q_NAME; DGB2_INDEX_HEIGHT=$DGB_INDEX_Q_HEIGHT
+  elif [ "$DGB2_BLOCKSYNC_PROGRESS" != "synced" ]; then
+      DGB2_INDEX_NAME=""
+  fi
 
 # Show port warning if connections are less than or equal to 7
-  DGB2_CONNECTIONS=$(dgb_cli -testnet getconnectioncount 2>/dev/null)
-  if [ $DGB2_CONNECTIONS -le 8 ]; then
+  # (one getnetworkinfo call gives the total and the in/out counts)
+  get_dgb_peer_counts -testnet
+  [ -n "$DGB_PEERS_TOTAL" ] && DGB2_CONNECTIONS=$DGB_PEERS_TOTAL    # (keep the last count if the node didn't answer)
+  if [ "${DGB2_CONNECTIONS:-0}" -le 8 ]; then
     DGB2_CONNECTIONS_MSG="Warning: Low Connections!"
   fi
-  if [ $DGB2_CONNECTIONS -ge 9 ]; then
+  if [ "${DGB2_CONNECTIONS:-0}" -ge 9 ]; then
     DGB2_CONNECTIONS_MSG="Max: $DGB2_MAXCONNECTIONS"
   fi
 
   # Lookup incoming and outgoing connections
-  if [ $DGB2_CONNECTIONS != "" ]; then
-    DGB2_PEERS=$(digibyte-cli -testnet getpeerinfo)
-
-    # Count inbound and outbound using the saved JSON
-    DGB2_PEERS_IN=$(echo "$DGB2_PEERS" | jq '[.[] | select(.inbound == true)] | length')
-    DGB2_PEERS_OUT=$(echo "$DGB2_PEERS" | jq '[.[] | select(.inbound == false)] | length')
+  if [ "$DGB2_CONNECTIONS" != "" ]; then
+    [ -n "$DGB_PEERS_IN_COUNT" ] && DGB2_PEERS_IN=$DGB_PEERS_IN_COUNT
+    [ -n "$DGB_PEERS_OUT_COUNT" ] && DGB2_PEERS_OUT=$DGB_PEERS_OUT_COUNT
 
   fi
 
 fi
+
+# Was each node answering this time? (The grace period above only applies to a node that was answering before.)
+if [ "$DGB_STATUS" = "running" ] && [ "$dgb_hold" != "YES" ] && [ -n "$DGB_BLOCKCOUNT_LOCAL" ]; then dgb_was_answering="YES"; elif [ "$dgb_hold" != "YES" ]; then dgb_was_answering="NO"; fi
+if [ "$DGB2_STATUS" = "running" ] && [ "$dgb2_hold" != "YES" ] && [ -n "$DGB2_BLOCKCOUNT_LOCAL" ]; then dgb2_was_answering="YES"; elif [ "$dgb2_hold" != "YES" ]; then dgb2_was_answering="NO"; fi
+
+# A node that isn't running: forget when it started, so its uptime starts again from its next start
+[ "$DGB_STATUS" != "running" ] && dgb_start_time=""
+[ "$DGB2_STATUS" != "running" ] && dgb2_start_time=""
 
 # ------------------------------------------------------------------------------
 #    Run once every 10 seconds
@@ -3827,7 +4204,7 @@ fi
 
 TIME_DIF_10SEC=$(($TIME_NOW_UNIX-$SAVED_TIME_10SEC))
 
-if [ $TIME_DIF_10SEC -ge 10 ]; then 
+if [ $TIME_DIF_10SEC -ge 10 ] && [ "$dgb_hold" != "YES" ] && [ "$dgb2_hold" != "YES" ]; then # (waits while a node is being held - see the grace period above)
 
     if [ "$STARTUP_LOOP" = true ]; then
         printf "%b Updating Status: 10 Second Loop...\\n" "${INFO}"
@@ -3860,6 +4237,8 @@ if [ $TIME_DIF_10SEC -ge 10 ]; then
         fi
         if [ "$is_dgb_live_query" != "" ]; then
             DGB_ERROR_MSG=$(echo $is_dgb_live_query | cut -d ':' -f3)
+            # (a node turning requests away because its request queue is full is busy, not starting up)
+            [[ "${DGB_ERROR_MSG,,}" == *"work queue"* ]] && DGB_ERROR_MSG="Busy - waiting for it to respond..."
             clean_dgb_error_msg
         else
             TROUBLESHOOTING_MSG="10sec: startingup > running"
@@ -3990,6 +4369,8 @@ if [ $TIME_DIF_10SEC -ge 10 ]; then
             fi
             if [ "$is_dgb2_live_query" != "" ]; then
                 DGB2_ERROR_MSG=$(echo $is_dgb2_live_query | cut -d ':' -f3)
+                # (a node turning requests away because its request queue is full is busy, not starting up)
+                [[ "${DGB2_ERROR_MSG,,}" == *"work queue"* ]] && DGB2_ERROR_MSG="Busy - waiting for it to respond..."
                 clean_dgb_error_msg
             else
                 DGB2_TROUBLESHOOTING_MSG="10sec: startingup > running"
@@ -4163,8 +4544,14 @@ if [ $TIME_DIF_10SEC -ge 10 ]; then
 
     fi
 
-    # Lookup disk usage, and store in diginode.settings if present
-    update_disk_usage
+    # Lookup disk usage, and store in diginode.settings if present. The free space is checked every 10 seconds (it
+    # matters while the blockchain is syncing); the blockchain folder sizes (du, slow) once a minute.
+    if [ $(( TIME_NOW_UNIX - ${disk_usage_full_at:-0} )) -ge 60 ]; then
+        disk_usage_full_at=$TIME_NOW_UNIX
+        update_disk_usage
+    else
+        update_disk_usage quick
+    fi
 
     # Query the DigiAsset Node console
     update_dga_console
@@ -4175,11 +4562,10 @@ if [ $TIME_DIF_10SEC -ge 10 ]; then
     fi
     if [ "$DGB_STATUS" = "running" ]; then
 
-        DGB_ONION_QUERY=$(dgb_cli getnetworkinfo 2>/dev/null | jq -r 'if any(.localaddresses[]; .address | endswith(".onion")) then "yes\(.localaddresses[] | select(.address | endswith(".onion")) | .address)" else "no" end')
-
-        if [[ $DGB_ONION_QUERY == yes* ]]; then
+        get_dgb_onion_address
+        if [ -n "$REPLY" ]; then
             DGB_TOR="on"
-            DGB_ONION_ADDRESS=$(echo $DGB_ONION_QUERY | cut -c 4-)
+            DGB_ONION_ADDRESS=$REPLY
         else
             DGB_TOR="off"
             DGB_ONION_ADDRESS=""
@@ -4189,11 +4575,10 @@ if [ $TIME_DIF_10SEC -ge 10 ]; then
     fi
     if [ "$DGB2_STATUS" = "running" ]; then
         
-        DGB2_ONION_QUERY=$(dgb_cli -testnet getnetworkinfo 2>/dev/null | jq -r 'if any(.localaddresses[]; .address | endswith(".onion")) then "yes\(.localaddresses[] | select(.address | endswith(".onion")) | .address)" else "no" end')
-
-        if [[ $DGB2_ONION_QUERY == yes* ]]; then
+        get_dgb_onion_address -testnet
+        if [ -n "$REPLY" ]; then
             DGB2_TOR="on"
-            DGB2_ONION_ADDRESS=$(echo $DGB2_ONION_QUERY | cut -c 4-)
+            DGB2_ONION_ADDRESS=$REPLY
         else
             DGB2_TOR="off"
             DGB2_ONION_ADDRESS=""
@@ -4214,7 +4599,7 @@ fi
 
 TIME_DIF_1MIN=$(($TIME_NOW_UNIX-$SAVED_TIME_1MIN))
 
-if [ $TIME_DIF_1MIN -ge 60 ]; then
+if [ $TIME_DIF_1MIN -ge 60 ] && [ "$dgb_hold" != "YES" ] && [ "$dgb2_hold" != "YES" ]; then # (waits while a node is being held)
 
     if [ "$STARTUP_LOOP" = true ]; then
     printf "%b Updating Status: 1 Minute Loop...\\n" "${INFO}"
@@ -4233,7 +4618,7 @@ if [ $TIME_DIF_1MIN -ge 60 ]; then
         if [ "$DGB_BLOCKSYNC_PROGRESS" = "synced" ]; then
 
             # Get the DigiByte Core sync progress (mainnet, testnet, regtest, signet)
-            DGB_BLOCKSYNC_VALUE_QUERY=$(get_dgb_sync_value)
+            DGB_BLOCKSYNC_VALUE_QUERY=$(DGB_SYNC_NETWORK_HEIGHT=$DGB_NETWORK_HEIGHT get_dgb_sync_value)
          
             # Is the returned value numerical?
             re='^[0-9]+([.][0-9]+)?$'
@@ -4290,7 +4675,7 @@ if [ $TIME_DIF_1MIN -ge 60 ]; then
         if [ "$DGB2_BLOCKSYNC_PROGRESS" = "synced" ]; then
 
             # Lookup the sync progress value from debug.log for testnet
-            DGB2_BLOCKSYNC_VALUE_QUERY=$(get_dgb_sync_value -testnet)
+            DGB2_BLOCKSYNC_VALUE_QUERY=$(DGB_SYNC_NETWORK_HEIGHT=$DGB2_NETWORK_HEIGHT get_dgb_sync_value -testnet)
          
             # Is the returned value numerical?
             re='^[0-9]+([.][0-9]+)?$'
@@ -4403,7 +4788,7 @@ fi
 
 TIME_DIF_15MIN=$(($TIME_NOW_UNIX-$SAVED_TIME_15MIN))
 
-if [ $TIME_DIF_15MIN -ge 900 ]; then
+if [ $TIME_DIF_15MIN -ge 900 ] && [ "$dgb_hold" != "YES" ] && [ "$dgb2_hold" != "YES" ]; then # (waits while a node is being held)
 
     if [ "$STARTUP_LOOP" = true ]; then
     printf "%b Updating Status: 15 Minute Loop...\\n" "${INFO}"
@@ -4931,6 +5316,231 @@ pi_fit_col3() {
     fi
 }
 
+# How many characters a piece of Dashboard text takes up on screen, in REPLY: its length once escapes like \e[91m are
+# turned into colours, and the colour codes left out. Done in bash itself - the Dashboard draws every row every second,
+# and starting echo and sed for each column made each refresh about 0.4 seconds slower on a Raspberry Pi.
+#
+# Usage: dgnt_visible_length "<text>"
+dgnt_visible_length() {
+    local text
+    printf -v text '%b' "$1"
+    while [[ $text =~ ^(.*)$'\e'\[[0-9\;]*m(.*)$ ]]; do
+        text="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+    done
+    REPLY=${#text}
+}
+
+# A usage bar for the DISK / MEMORY / SWAP / CPU USAGE rows, in REPLY: 10, 20, 25 or 40 blocks (one for each 10%, 5%,
+# 4% or 2.5%, rounded to the nearest), filling from the left - used in white (red at 80% or more), free in dim grey. Empty if
+# the % isn't known.
+#
+# Usage: usage_bar <percent> [length: 10 (default), 20, 25 or 40]
+usage_bar() {
+    REPLY=""
+    [[ "$1" =~ ^[0-9]+$ ]] || return
+    local length=${2:-10}
+    local used=$(( ($1 * length + 50) / 100 ))
+    [ "$used" -gt "$length" ] && used=$length
+    local colour="$dbcol_bwht"
+    [ "$1" -ge 80 ] && colour="$dbcol_bred"
+    local bar="■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■"
+    REPLY="${colour}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( length - used ))}${dbcol_rst}"
+}
+
+# A temperature bar for the TEMPERATURE row (Raspberry Pi only), in REPLY: how close the Pi is to 80 °C, where it
+# slows itself down (Raspberry Pi 4 and 5) - a full bar is 80 °C (10, 20, 25 or 40 blocks, like the usage bars). White
+# normally, yellow from 70 °C, red at 80 °C or more. Empty if the temperature isn't known.
+#
+# Usage: temperature_bar <°C> [length: 10 (default), 20, 25 or 40]
+temperature_bar() {
+    REPLY=""
+    [[ "$1" =~ ^-?[0-9]+$ ]] || return
+    local length=${2:-10}
+    local used=$(( ($1 * length + 40) / 80 ))
+    [ "$used" -lt 0 ] && used=0
+    [ "$used" -gt "$length" ] && used=$length
+    local colour="$dbcol_bwht"
+    [ "$1" -ge 70 ] && colour="$dbcol_bylw"
+    [ "$1" -ge 80 ] && colour="$dbcol_bred"
+    local bar="■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■"
+    REPLY="${colour}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( length - used ))}${dbcol_rst}"
+}
+
+# A row with a progress bar, for the node's progress rows (SYNC HEADERS, SYNC BLOCKS, WALLET RESCAN, BUILD INDEX):
+# the bar (rounded down, so it is never full early), the percentage, and some text on the right. Each right-hand text
+# is tried in turn (fullest first) with the longest bar that fits - 50 blocks (one per 2%), 40 (2.5%), 25 (4%) or 20
+# (5%) - so the text gets shorter before the bar does; then with 10 blocks (10%). Texts can be grouped with "--": a
+# group is tried in full (down to 10 blocks) before the next, e.g. so the time left is kept before a longer bar is.
+# If nothing fits, no bar.
+#
+# Usage: dgnt_bar_row <label (up to 14 characters)> <progress in hundredths of a % (45.23% = 4523)> <fill colour>
+#                     <right-hand text> [shorter right-hand text...] [-- <next group of texts>...]
+dgnt_bar_row() {
+    local label=$1 hundredths=$2 fill_colour=$3
+    shift 3
+    [ "$hundredths" -lt 0 ] && hundredths=0
+    [ "$hundredths" -gt 10000 ] && hundredths=10000
+    local leftcol perc
+    printf -v leftcol ' ║                ║ %14s ║  ' "$label"
+    printf -v perc '%d.%02d' $(( hundredths / 100 )) $(( hundredths % 100 ))
+    # The texts can come in groups separated by "--" (e.g. texts with the time left, then without): each group is tried
+    # in full - with 50 to 20 blocks, then with 10 - before the next group
+    local tries=() len right group=() last=""
+    dgnt_bar_add_group() {
+        local r l
+        for r in "${group[@]}"; do for l in 50 40 25 20; do tries+=("$l|$r"); done; done
+        for r in "${group[@]}"; do tries+=("10|$r"); done
+        group=()
+    }
+    for right in "$@"; do
+        if [ "$right" = "--" ]; then dgnt_bar_add_group; else group+=("$right"); last=$right; fi
+    done
+    dgnt_bar_add_group
+    tries+=("0|$last")
+    local bar="■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■" try try3 len3 len4 used blocks
+    for try in "${tries[@]}"; do
+        blocks=${try%%|*}; right=${try#*|}
+        used=$(( hundredths * blocks / 10000 ))
+        if [ "$blocks" -gt 0 ]; then
+            try3="${fill_colour}${bar:0:used}${dbcol_rst}\e[90m${bar:0:$(( blocks - used ))}${dbcol_rst}  ${perc} %"
+        else
+            try3="${perc} %"
+        fi
+        dgnt_visible_length "$try3"; len3=$REPLY
+        dgnt_visible_length "[ $right ]"; len4=$REPLY
+        if [ $(( term_width - ${#leftcol} - right_border_width - len3 - len4 )) -ge 1 ] || [ "$blocks" -eq 0 ]; then
+            db_content_c1_c2_c3f_c4 "$leftcol" "$try3" "$right"
+            return 0
+        fi
+    done
+}
+
+# A count in short form, in REPLY: 16,039,998 -> 16.0M, 260,000 -> 260K, 950 -> 950. Rounded down, or to the nearest
+# if the second argument is "nearest" (so "16.0M of 24.7M" can never show the same number twice before it finishes).
+#
+# Usage: dgnt_short_count <number> [nearest]
+dgnt_short_count() {
+    local n=$1 add=0
+    [[ "$n" =~ ^[0-9]+$ ]] || { REPLY=$n; return; }
+    if [ "$n" -ge 1000000 ]; then
+        [ "$2" = "nearest" ] && add=50000
+        local tenths=$(( (n + add) / 100000 ))
+        REPLY="$(( tenths / 10 )).$(( tenths % 10 ))M"
+    elif [ "$n" -ge 1000 ]; then
+        [ "$2" = "nearest" ] && add=500
+        REPLY="$(( (n + add) / 1000 ))K"
+    else
+        REPLY=$n
+    fi
+}
+
+# While a node is doing its initial sync, its BLOCK HEIGHT row becomes a progress row with a bar - one at a time, for
+# whatever the node is mainly doing, to show that it is getting on and roughly how much is left:
+#  - SYNC HEADERS while the block headers are still arriving (blocks hardly move then): headers received out of the
+#    network's height (as the node's peers report it), with a light grey bar, so it looks different from the blocks.
+#  - SYNC BLOCKS once the headers are in: the sync progress, with a white bar.
+#  - REINDEX instead of SYNC BLOCKS if the node was started with -reindex (rebuilding from the block files on disk).
+# Once synced, it is the BLOCK HEIGHT row again. Returns 1 (and shows nothing) if the node is synced.
+#
+# Usage: display_sync_progress_row <sync % (e.g. "45.23 ")> <sync progress ("synced" or not)> <block count> <size>
+#                                  <headers> <network height> <reindexing (YES/NO)> <time left (e.g. "3 days left")>
+display_sync_progress_row() {
+    [ "$2" = "synced" ] && return 1
+    local perc=${1%% *}
+    [[ "$perc" =~ ^[0-9]+(\.[0-9]+)?$ ]] || return 1
+    local whole=${perc%%.*}
+    [ "$whole" -ge 100 ] && return 1
+    local headers=${5:-0} network=${6:-0}
+    [[ "$headers" =~ ^[0-9]+$ ]] || headers=0
+    [[ "$network" =~ ^[0-9]+$ ]] || network=0
+
+    if [ "$7" != "YES" ] && [ "$network" -gt 0 ] && [ "$headers" -lt $(( network - 100 )) ]; then
+        local headers_f network_f
+        printf -v headers_f "%'d" "$headers"; printf -v network_f "%'d" "$network"
+        # "16,039,998 of 24,656,826" (no "Headers" - the row's label says it), then 16.0M of 24.7M on narrower windows
+        local headers_s network_s
+        dgnt_short_count "$headers"; headers_s=$REPLY
+        dgnt_short_count "$network" nearest; network_s=$REPLY
+        if [ -n "$8" ]; then
+            dgnt_bar_row "SYNC HEADERS" $(( headers * 10000 / network )) "\e[37m" \
+                "$headers_f of $network_f | $8" "$headers_s of $network_s | $8" -- \
+                "$headers_f of $network_f" "$headers_s of $network_s"
+        else
+            dgnt_bar_row "SYNC HEADERS" $(( headers * 10000 / network )) "\e[37m" \
+                "$headers_f of $network_f" "$headers_s of $network_s"
+        fi
+        return 0
+    fi
+
+    # The sync % in hundredths (45.23 -> 4523)
+    local frac=${perc#*.} label="SYNC BLOCKS"
+    [ "$frac" = "$perc" ] && frac=""
+    frac="${frac}00"; frac=${frac:0:2}
+    [ "$7" = "YES" ] && label="REINDEX"
+    if [ -n "$8" ]; then
+        dgnt_bar_row "$label" $(( whole * 100 + 10#$frac )) "$dbcol_bwht" \
+            "$3 Blocks | Size: ${4}b | $8" "$3 Blocks | $8" -- "$3 Blocks | Size: ${4}b" "$3 Blocks"
+    else
+        dgnt_bar_row "$label" $(( whole * 100 + 10#$frac )) "$dbcol_bwht" \
+            "$3 Blocks | Size: ${4}b" "$3 Blocks"
+    fi
+    return 0
+}
+
+# WALLET RESCAN row, while one of a node's wallets is being rescanned (e.g. after restoring or importing a wallet, the
+# node reads the blockchain again to find its transactions, which can take a long time on a Raspberry Pi). Shown under
+# the BLOCK HEIGHT row, with the divider above it. Nothing is shown if no wallet is being rescanned.
+#
+# Usage: display_wallet_rescan_row <progress (0 to 1, empty if none)> <wallet name> <seconds so far>
+display_wallet_rescan_row() {
+    [[ "$1" =~ ^[0-9]*\.?[0-9]+([eE]-?[0-9]+)?$ ]] || return 0
+    local hundredths secs=${3:-0} name=${2:-default} took
+    hundredths=$(awk -v p="$1" 'BEGIN { printf "%d", p * 10000 }')
+    [[ "$secs" =~ ^[0-9]+$ ]] || secs=0
+    if [ "$secs" -ge 3600 ]; then
+        took="$(( secs / 3600 )) hr $(( secs % 3600 / 60 )) min"
+    else
+        took="$(( secs / 60 )) min $(( secs % 60 )) sec"
+    fi
+    echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
+    dgnt_bar_row "WALLET RESCAN" "$hundredths" "$dbcol_bwht" "Wallet: $name | $took" "Wallet: $name" "$name"
+}
+
+# BUILD INDEX row, while a node that is already synced is building one of its indexes - e.g. one that was switched on
+# later, such as the transaction index (during the first sync the indexes keep up with the blocks, so it isn't shown).
+# Shown under the BLOCK HEIGHT row, with the divider above it.
+#
+# Usage: display_index_build_row <index name, empty if none> <index height> <block count>
+display_index_build_row() {
+    [ -n "$1" ] || return 0
+    local height=${2:-0} blocks=${3//,/} name
+    [[ "$height" =~ ^[0-9]+$ ]] || height=0
+    [[ "$blocks" =~ ^[0-9]+$ ]] && [ "$blocks" -gt 0 ] || return 0
+    case "$1" in
+        txindex) name="Transaction index" ;;
+        coinstatsindex) name="Coin stats index" ;;
+        "basic block filter index") name="Block filter index" ;;
+        digidollarstatsindex) name="DigiDollar stats index" ;;
+        *) name=$1 ;;
+    esac
+    local height_f blocks_f
+    printf -v height_f "%'d" "$height"; printf -v blocks_f "%'d" "$blocks"
+    echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
+    dgnt_bar_row "BUILD INDEX" $(( height * 10000 / blocks )) "$dbcol_bwht" \
+        "$name | $height_f of $blocks_f Blocks" "$name" "${1:0:20}"
+}
+
+# Does a row have room for a usage bar of the given length (+ 2 spaces), with at least one space before its right-hand
+# column (if it has one)?
+#
+# Usage: usage_bar_fits "<col 1+2 text>" "<col 3 text>" "<col 4 text, or empty>" [length: 10 (default), 20, 25 or 40]
+usage_bar_fits() {
+    local len3 len4=0 length=${4:-10}
+    dgnt_visible_length "$2"; len3=$REPLY
+    if [ -n "$3" ]; then dgnt_visible_length "[ $3 ]"; len4=$REPLY; fi
+    [ $(( term_width - ${#1} - right_border_width - len3 - len4 - length - 2 )) -ge 1 ]
+}
+
 db_content_c1_c2_c3f() {
     local combined_col1_2_text="$1"
     local col3_text="$2"
@@ -4941,17 +5551,18 @@ db_content_c1_c2_c3f() {
     # Calculate width available for column three content
     col3_width=$(( term_width - combined_col1_2_width - right_border_width ))  # Width of column 3 fill area
 
-    # Strip ANSI color codes for calculation purposes
-    local stripped_col3_text=$(echo -e "$col3_text" | sed 's/\x1b\[[0-9;]*m//g')
-    local col3_text_length=${#stripped_col3_text}
+    # Length on screen, without the colour codes
+    dgnt_visible_length "$col3_text"
+    local col3_text_length=$REPLY
 
     local col3_padding=$(( col3_width - col3_text_length ))
 
-    # Constructing the row based on the described format
-    local full_row
-    full_row=$(printf "%-${combined_col1_2_width}s" "${combined_col1_2_text}")  # Combined Column 1 and 2 with added space (left-aligned)
-    full_row+=$(printf "%b%-${col3_padding}s" "$col3_text")  # Column 3 content (left-aligned) with spacer
-    full_row+=$(printf "$right_border")  # The right edge border with spaces
+    # Constructing the row based on the described format (printf -v: no subshells)
+    local full_row part
+    printf -v full_row "%-${combined_col1_2_width}s" "${combined_col1_2_text}"  # Combined Column 1 and 2 with added space (left-aligned)
+    printf -v part "%b%-${col3_padding}s" "$col3_text"  # Column 3 content (left-aligned) with spacer
+    full_row+=$part
+    full_row+=$right_border  # The right edge border with spaces
 
     # Print the row without it wrapping to the next line
     printf "%s\n" "$full_row"
@@ -4967,22 +5578,23 @@ db_content_c1_c2_c3f_c4() {
     # Calculate width for first two columns combined
     combined_col1_2_width=${#combined_col1_2_text} 
 
-    # Strip ANSI color codes for calculation purposes
-    local stripped_col3_text=$(echo -e "$col3_text" | sed 's/\x1b\[[0-9;]*m//g')
-    local col3_text_length=${#stripped_col3_text}
-
-    local stripped_col4_text=$(echo -e "$col4_text" | sed 's/\x1b\[[0-9;]*m//g')
-    local col4_text_length=${#stripped_col4_text}
+    # Lengths on screen, without the colour codes
+    dgnt_visible_length "$col3_text"
+    local col3_text_length=$REPLY
+    dgnt_visible_length "$col4_text"
+    local col4_text_length=$REPLY
 
     # Calculate width available for column three and four content
     local col3_4_width=$(( term_width - combined_col1_2_width - right_border_width - col4_text_length))
     local col3_padding=$(( col3_4_width - col3_text_length ))
 
-    # Constructing the row based on the described format
-    local full_row
-    full_row=$(printf "%-${combined_col1_2_width}s" "${combined_col1_2_text}")  # Combined Column 1 and 2 with added space (left-aligned)
-    full_row+=$(printf "%b%-${col3_padding}s" "$col3_text")  # Column 3 content (left-aligned) with spacer
-    full_row+=$(printf "%b%s" "$col4_text" "$right_border")  # Column 4 and The right edge border with spaces
+    # Constructing the row based on the described format (printf -v: no subshells)
+    local full_row part
+    printf -v full_row "%-${combined_col1_2_width}s" "${combined_col1_2_text}"  # Combined Column 1 and 2 with added space (left-aligned)
+    printf -v part "%b%-${col3_padding}s" "$col3_text"  # Column 3 content (left-aligned) with spacer
+    full_row+=$part
+    printf -v part "%b%s" "$col4_text" "$right_border"  # Column 4 and The right edge border with spaces
+    full_row+=$part
 
     # Print the row without it wrapping to the next line
     printf "%s\n" "$full_row"
@@ -5052,13 +5664,13 @@ display_digifact_termwidth() {
 # FORMAT LOWCON MESSAGES BASED ON TERMINAL WIDTH
 
 # Enable primary mainnet node port test message when connections are low
-if { [ "$DGB_STATUS" = "running" ] && [ $DGB_CONNECTIONS -le 8 ] && [ "$DGB_NETWORK_CURRENT" = "MAINNET" ]; } && [ "$DGB_MAINNET_PORT_TEST_ENABLED" = "YES" ]; then
+if { [ "$DGB_STATUS" = "running" ] && [ "${DGB_CONNECTIONS:-0}" -le 8 ] && [ "$DGB_NETWORK_CURRENT" = "MAINNET" ]; } && [ "$DGB_MAINNET_PORT_TEST_ENABLED" = "YES" ]; then
     if [ "$dgb_lowcon_porttest_msg" != "For more help, press P to run a Port Test." ]; then
         dgb_lowcon_porttest_msg="For more help, press P to run a Port Test."
         generate_dgb_lowcon_msg="yes"
     fi
 # Enable primary node testnet port test message when connections are low
-elif { [ "$DGB_STATUS" = "running" ] && [ $DGB_CONNECTIONS -le 8 ] && [ "$DGB_NETWORK_CURRENT" = "TESTNET" ]; } && [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ]; then
+elif { [ "$DGB_STATUS" = "running" ] && [ "${DGB_CONNECTIONS:-0}" -le 8 ] && [ "$DGB_NETWORK_CURRENT" = "TESTNET" ]; } && [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ]; then
     if [ "$dgb_lowcon_porttest_msg" != "For more help, press P to run a Port Test." ]; then
         dgb_lowcon_porttest_msg="For more help, press P to run a Port Test."
         generate_dgb_lowcon_msg="yes"
@@ -5071,7 +5683,7 @@ else
 fi
 
 # Enable secondary node port test message when connections are low
-if { [ "$DGB2_STATUS" = "running" ] && [ $DGB2_CONNECTIONS -le 8 ]; } && [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ]; then
+if { [ "$DGB2_STATUS" = "running" ] && [ "${DGB2_CONNECTIONS:-0}" -le 8 ]; } && [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ]; then
     if [ "$dgb_lowcon_porttest_msg" != "For more help, press P to run a Port Test." ]; then
         dgb2_lowcon_porttest_msg="For more help, press P to run a Port Test."
         generate_dgb2_lowcon_msg="yes"
@@ -5084,9 +5696,22 @@ else
 fi
 
 
+# The port forwarding warning is only needed while the connection count is low AND no other node has connected in: an
+# incoming connection shows the port is open (e.g. straight after a restart, with a few incoming connections, it isn't
+# shown). With Tor on, incoming connections can come through Tor without the port being open, so then it goes on the
+# connection count alone, as before.
+dgb_port_warn="NO"
+if [ "$DGB_STATUS" = "running" ] && [ "${DGB_CONNECTIONS:-0}" -le 8 ] && [ "$DGB_NETWORK_CURRENT" != "REGTEST" ]; then
+    if [ "$DGB_TOR" = "on" ] || [ "${DGB_PEERS_IN:-0}" -eq 0 ]; then dgb_port_warn="YES"; fi
+fi
+dgb2_port_warn="NO"
+if [ "$DGB2_STATUS" = "running" ] && [ "${DGB2_CONNECTIONS:-0}" -le 8 ]; then
+    if [ "$DGB2_TOR" = "on" ] || [ "${DGB2_PEERS_IN:-0}" -eq 0 ]; then dgb2_port_warn="YES"; fi
+fi
+
 # regenerate dgb_lowcon_msg
-if { [ "$DGB_STATUS" = "running" ] && [ $DGB_CONNECTIONS -le 8 ] && [ "$DGB_NETWORK_CURRENT" != "REGTEST" ]; } && [ "$generate_dgb_lowcon_msg" = "yes" ]; then
-    dgb_lowcon_msg="WARNING: Your DigiByte ${DGB_NETWORK_CURRENT,,} connection count is low. Have you forwarded port $DGB_LISTEN_PORT on your router? If yes, wait a few minutes. This message will disappear when the total connections reaches 9 or more. $dgb_lowcon_porttest_msg"
+if [ "$dgb_port_warn" = "YES" ] && [ "$generate_dgb_lowcon_msg" = "yes" ]; then
+    dgb_lowcon_msg="WARNING: Your DigiByte ${DGB_NETWORK_CURRENT,,} connection count is low, and no other nodes have connected to yours yet. Have you forwarded port $DGB_LISTEN_PORT on your router? If yes, wait a few minutes. This message will disappear once another node connects to yours. $dgb_lowcon_porttest_msg"
     dgb_lowcon_msg=$(format_bordered_paragraph "$dgb_lowcon_msg" " ║                ║         STATUS ║  " " ║                ║                ║  " "  ║ " "terminal_width")
     generate_dgb_lowcon_msg="no"
 fi
@@ -5098,8 +5723,8 @@ display_dgb_lowcon_msg() {
 } 
 
 # regenerate dgb2_lowcon_msg
-if { [ "$DGB2_STATUS" = "running" ] && [ $DGB2_CONNECTIONS -le 8 ]; } && [ "$generate_dgb2_lowcon_msg" = "yes" ]; then
-    dgb2_lowcon_msg="WARNING: Your DigiByte testnet connection count is low. Have you forwarded port $DGB2_LISTEN_PORT on your router? If yes, wait a few minutes. This message will disappear when the total connections reaches 9 or more. $dgb2_lowcon_porttest_msg"
+if [ "$dgb2_port_warn" = "YES" ] && [ "$generate_dgb2_lowcon_msg" = "yes" ]; then
+    dgb2_lowcon_msg="WARNING: Your DigiByte testnet connection count is low, and no other nodes have connected to yours yet. Have you forwarded port $DGB2_LISTEN_PORT on your router? If yes, wait a few minutes. This message will disappear once another node connects to yours. $dgb2_lowcon_porttest_msg"
     dgb2_lowcon_msg=$(format_bordered_paragraph "$dgb2_lowcon_msg" " ║                ║         STATUS ║  " " ║                ║                ║  " "  ║ " "terminal_width")
     generate_dgb2_lowcon_msg="no"
 fi
@@ -5134,8 +5759,8 @@ center_quit_message() {
 
     for sentence in "${sentences[@]}"; do
         # Strip ANSI color codes for calculation purposes
-        stripped=$(echo -e "$sentence" | sed 's/\x1b\[[0-9;]*m//g')
-        sentence_len=${#stripped}
+        dgnt_visible_length "$sentence"
+        sentence_len=$REPLY
         if [ -n "$line" ] && [ $((line_len + 1 + sentence_len)) -gt "$term_width" ]; then
             output+="$(center_quit_line "$line" "$line_len")"$'\n'
             line=""
@@ -5167,16 +5792,61 @@ center_quit_line() {
 
 
 
+# P (port test) is offered whenever a node is running and the external IP address is known: "test open ports" while a
+# test is still due, "test ports again" once every test has passed (pressing it then tests every running node again).
+port_test_offer="NO"
+port_test_due="NO"
+if [ "$IP4_EXTERNAL" != "OFFLINE" ] && [ "$IP4_EXTERNAL" != "" ]; then
+    if [ "$DGB_STATUS" = "running" ] || { [ "$DGB_DUAL_NODE" = "YES" ] && [ "$DGB2_STATUS" = "running" ]; }; then
+        port_test_offer="YES"
+    fi
+    if { [ "$IPFS_PORT_TEST_ENABLED" = "YES" ] && [ "$DGA_CONSOLE_QUERY" != "" ] && [ "$IPFS_PORT_NUMBER" != "" ]; } || \
+       { [ "$DGB_MAINNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "MAINNET" ]; } || \
+       { [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "TESTNET" ]; } || \
+       { [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB2_STATUS" = "running" ]; }; then
+        port_test_offer="YES"
+        port_test_due="YES"
+    fi
+fi
+# The footer's P wording depends on whether a test is due, so rebuild it when that changes
+if [ "$port_test_due" != "$port_test_due_shown" ]; then
+    port_test_due_shown=$port_test_due
+    generate_quit_message_with_porttest="yes"
+fi
+
+# Is there a WALLET BALANCE row to show or hide with W? (only while a synced node's wallet holds DGB)
+wallet_row_available="NO"
+if [ "$SM_DISPLAY_BALANCE" = "YES" ]; then
+    if { [ "$DGB_BLOCKSYNC_PERC" = "100 " ] && [ "$DGB_WALLET_BALANCE" != "" ]; } || \
+       { [ "$DGB_DUAL_NODE" = "YES" ] && [ "$DGB2_BLOCKSYNC_PERC" = "100 " ] && [ "$DGB2_WALLET_BALANCE" != "" ]; }; then
+        wallet_row_available="YES"
+    fi
+fi
+# The footer only mentions W while there is a row to hide, so rebuild it when that changes
+if [ "$wallet_row_available" != "$wallet_row_available_shown" ]; then
+    wallet_row_available_shown=$wallet_row_available
+    generate_quit_message="yes"
+    generate_quit_message_with_porttest="yes"
+fi
+quit_message_wallet=""
+if [ "$wallet_row_available" = "YES" ]; then
+    if [ "$SM_HIDE_BALANCE" = "YES" ]; then
+        quit_message_wallet=" ${dbcol_bld}W${dbcol_rst} to show wallet balance."
+    else
+        quit_message_wallet=" ${dbcol_bld}W${dbcol_rst} to hide wallet balance."
+    fi
+fi
+
 # generate quit message
 if [ "$generate_quit_message" = "yes" ]; then
-    quit_message_text="${dbcol_bld}Ctrl-C${dbcol_rst} or ${dbcol_bld}Q${dbcol_rst} to quit. ${dbcol_bld}N${dbcol_rst} to $( [ "$SM_HIDE_NETWORK" = "YES" ] && echo "show" || echo "hide" ) IPs."
+    quit_message_text="${dbcol_bld}Q${dbcol_rst} to quit. ${dbcol_bld}N${dbcol_rst} to $( [ "$SM_HIDE_NETWORK" = "YES" ] && echo "show" || echo "hide" ) Network.${quit_message_wallet}"
     quit_message=$(center_quit_message "$quit_message_text")
     generate_quit_message="no"
 fi
 
 # generate quit message with port test
 if [ "$generate_quit_message_with_porttest" = "yes" ]; then
-    quit_message_text="${dbcol_bld}Ctrl-C${dbcol_rst} or ${dbcol_bld}Q${dbcol_rst} to quit. ${dbcol_bld}P${dbcol_rst} to test open ports. ${dbcol_bld}N${dbcol_rst} to $( [ "$SM_HIDE_NETWORK" = "YES" ] && echo "show" || echo "hide" ) IPs."
+    quit_message_text="${dbcol_bld}Q${dbcol_rst} to quit. ${dbcol_bld}P${dbcol_rst} to $( [ "$port_test_due" = "YES" ] && echo "test open ports" || echo "test ports again" ). ${dbcol_bld}N${dbcol_rst} to $( [ "$SM_HIDE_NETWORK" = "YES" ] && echo "show" || echo "hide" ) Network.${quit_message_wallet}"
     quit_messsage_with_port_test=$(center_quit_message "$quit_message_text")
     generate_quit_message_with_porttest="no"
 fi
@@ -5254,7 +5924,7 @@ echo "$sm_row_01" # "╔" "═" "╦" "═" "╦" "═" "╗"
 # STATUS MONITOR DASHBOARD - DIGIBYTE PRIMARY NODE
 
 if [ "$DGB_STATUS" = "running" ]; then # Only display if primary DigiByte Node is running
-    if [ $DGB_CONNECTIONS -le 8 ]; then
+    if [ "${DGB_CONNECTIONS:-0}" -le 8 ]; then
         printf " ║ DIGIBYTE NODE  ║    CONNECTIONS ║  " && printf "%-${col_width_dgb_connections_low}s %29s %-3s\n" "$DGB_CONNECTIONS Peers  ( In: $DGB_PEERS_IN | Out: $DGB_PEERS_OUT )" "[ ${txtbred}$DGB_CONNECTIONS_MSG${txtrst} ]" " ║ "
     else
         printf " ║ DIGIBYTE NODE  ║    CONNECTIONS ║  " && printf "%-${col_width_dgb_connections_max}s %13s %-3s\n" "$DGB_CONNECTIONS Peers  ( In: $DGB_PEERS_IN | Out: $DGB_PEERS_OUT )" "[ $DGB_CONNECTIONS_MSG ]" " ║ "
@@ -5271,7 +5941,7 @@ if [ "$DGB_STATUS" = "running" ]; then # Only display if primary DigiByte Node i
     fi
 
     # Display primary dgb node lowcon message
-    if [ $DGB_CONNECTIONS -le 8 ] && [ "$DGB_NETWORK_CURRENT" != "REGTEST" ]; then
+    if [ "$dgb_port_warn" = "YES" ]; then
         display_dgb_lowcon_msg
     fi
 
@@ -5285,11 +5955,17 @@ if [ "$DGB_STATUS" = "running" ]; then # Only display if primary DigiByte Node i
         *) DGB_BLOCKCHAIN_SIZE="0Gb";;
     esac
 
-    if [ $term_width -gt 90 ]; then 
-        printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight_long}s %33s %-3s\n" "$DGB_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB_BLOCKSYNC_PERC% | Size: ${DGB_BLOCKCHAIN_SIZE}b ]" " ║ "
-    else
-        printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight}s %19s %-3s\n" "$DGB_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB_BLOCKSYNC_PERC% ]" " ║ "
+    # While syncing, a SYNC HEADERS / SYNC BLOCKS row with a bar; once synced, BLOCK HEIGHT
+    if ! display_sync_progress_row "$DGB_BLOCKSYNC_PERC" "$DGB_BLOCKSYNC_PROGRESS" "$DGB_BLOCKCOUNT_FORMATTED" "$DGB_BLOCKCHAIN_SIZE" "$DGB_HEADERS" "$DGB_NETWORK_HEIGHT" "$DGB_REINDEXING" "$DGB_SYNC_ETA"; then
+        if [ $term_width -gt 90 ]; then 
+            printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight_long}s %33s %-3s\n" "$DGB_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB_BLOCKSYNC_PERC% | Size: ${DGB_BLOCKCHAIN_SIZE}b ]" " ║ "
+        else
+            printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight}s %19s %-3s\n" "$DGB_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB_BLOCKSYNC_PERC% ]" " ║ "
+        fi
     fi
+    # A wallet being rescanned / an index being built (only while it is happening)
+    display_wallet_rescan_row "$DGB_RESCAN_PROGRESS" "$DGB_RESCAN_WALLET" "$DGB_RESCAN_SECS"
+    [ "$DGB_BLOCKSYNC_PROGRESS" = "synced" ] && display_index_build_row "$DGB_INDEX_NAME" "$DGB_INDEX_HEIGHT" "$DGB_BLOCKCOUNT_LOCAL"
 
     if [[ ( "$SM_DISPLAY_MAINNET_MEMPOOL" = "YES" && "$DGB_NETWORK_CURRENT" = "MAINNET" ) || ( "$SM_DISPLAY_TESTNET_MEMPOOL" = "YES" && "$DGB_NETWORK_CURRENT" = "TESTNET" ) ]]; then
 
@@ -5340,7 +6016,8 @@ if [ "$DGB_STATUS" = "running" ]; then # Only display if primary DigiByte Node i
 
 
     # Only display the DigiByte wallet balance if the user (a) wants it displayed AND (b) the blockchain has finished syncing AND (c) the wallet actually contains any DGB
-    if [ "$SM_DISPLAY_BALANCE" = "YES" ] && [ "$DGB_BLOCKSYNC_PERC" = "100 " ] && [ "$DGB_WALLET_BALANCE" != "" ]; then 
+    # AND (d) it hasn't been hidden with W
+    if [ "$SM_DISPLAY_BALANCE" = "YES" ] && [ "$DGB_BLOCKSYNC_PERC" = "100 " ] && [ "$DGB_WALLET_BALANCE" != "" ] && [ "$SM_HIDE_BALANCE" != "YES" ]; then 
         echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
 
         if [ "$DGB_NETWORK_CURRENT" = "TESTNET" ] || [ "$DGB_NETWORK_CURRENT" = "REGTEST" ]; then 
@@ -5396,7 +6073,7 @@ fi
 if [ "$DGB_DUAL_NODE" = "YES" ]; then
 
     if [ "$DGB2_STATUS" = "running" ]; then # Only display if secondary DigiByte Node is running
-        if [ $DGB2_CONNECTIONS -le 8 ]; then
+        if [ "${DGB2_CONNECTIONS:-0}" -le 8 ]; then
             printf " ║ DIGIBYTE NODE  ║    CONNECTIONS ║  " && printf "%-${col_width_dgb_connections_low}s %29s %-3s\n" "$DGB2_CONNECTIONS Peers  ( In: $DGB2_PEERS_IN | Out: $DGB2_PEERS_OUT )" "[ ${txtbred}$DGB2_CONNECTIONS_MSG${txtrst} ]" " ║ "
         else
             printf " ║ DIGIBYTE NODE  ║    CONNECTIONS ║  " && printf "%-${col_width_dgb_connections_max}s %13s %-3s\n" "$DGB2_CONNECTIONS Peers  ( In: $DGB2_PEERS_IN | Out: $DGB2_PEERS_OUT )" "[ $DGB2_CONNECTIONS_MSG ]" " ║ "
@@ -5405,18 +6082,24 @@ if [ "$DGB_DUAL_NODE" = "YES" ]; then
         echo "$sm_row_02_testnet" # "║" "(TESTNET)" "╠" "═" "╬" "═" "╣"
 
         # Display primary dgb node lowcon message
-        if [ $DGB2_CONNECTIONS -le 8 ]; then
+        if [ "$dgb2_port_warn" = "YES" ]; then
             display_dgb2_lowcon_msg
         fi
 
         # Store testnet blockchain size
         DGB2_BLOCKCHAIN_SIZE=$DGB_DATA_DISKUSED_TEST_HR
 
-        if [ $term_width -gt 90 ]; then 
-            printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight_long}s %33s %-3s\n" "$DGB2_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB2_BLOCKSYNC_PERC% | Size: ${DGB2_BLOCKCHAIN_SIZE}b ]" " ║ "
-        else
-            printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight}s %19s %-3s\n" "$DGB2_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB2_BLOCKSYNC_PERC% ]" " ║ "
+        # While syncing, a SYNC HEADERS / SYNC BLOCKS row with a bar; once synced, BLOCK HEIGHT
+        if ! display_sync_progress_row "$DGB2_BLOCKSYNC_PERC" "$DGB2_BLOCKSYNC_PROGRESS" "$DGB2_BLOCKCOUNT_FORMATTED" "$DGB2_BLOCKCHAIN_SIZE" "$DGB2_HEADERS" "$DGB2_NETWORK_HEIGHT" "$DGB2_REINDEXING" "$DGB2_SYNC_ETA"; then
+            if [ $term_width -gt 90 ]; then 
+                printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight_long}s %33s %-3s\n" "$DGB2_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB2_BLOCKSYNC_PERC% | Size: ${DGB2_BLOCKCHAIN_SIZE}b ]" " ║ "
+            else
+                printf " ║                ║   BLOCK HEIGHT ║  " && printf "%-${col_width_dgb_blockheight}s %19s %-3s\n" "$DGB2_BLOCKCOUNT_FORMATTED Blocks" "[ Synced: $DGB2_BLOCKSYNC_PERC% ]" " ║ "
+            fi
         fi
+        # A wallet being rescanned / an index being built (only while it is happening)
+        display_wallet_rescan_row "$DGB2_RESCAN_PROGRESS" "$DGB2_RESCAN_WALLET" "$DGB2_RESCAN_SECS"
+        [ "$DGB2_BLOCKSYNC_PROGRESS" = "synced" ] && display_index_build_row "$DGB2_INDEX_NAME" "$DGB2_INDEX_HEIGHT" "$DGB2_BLOCKCOUNT_LOCAL"
 
 
         if [ "$SM_DISPLAY_TESTNET_MEMPOOL" = "YES" ] && [ "$DGB2_MEMPOOL_LOADED" = true ] && [ "$DGB2_BLOCKSYNC_PROGRESS" = "synced" ] && [ "$DGB2_MEMPOOL_DISPLAY_COUNTER" -lt "$SM_MEMPOOL_DISPLAY_TIMEOUT" ]; then
@@ -5464,7 +6147,8 @@ if [ "$DGB_DUAL_NODE" = "YES" ]; then
         fi 
 
         # Only display the DigiByte wallet balance if the user (a) wants it displayed AND (b) the blockchain has finished syncing AND (c) the wallet actually contains any DGB
-        if [ "$SM_DISPLAY_BALANCE" = "YES" ] && [ "$DGB2_BLOCKSYNC_PERC" = "100 " ] && [ "$DGB2_WALLET_BALANCE" != "" ]; then 
+        # AND (d) it hasn't been hidden with W
+        if [ "$SM_DISPLAY_BALANCE" = "YES" ] && [ "$DGB2_BLOCKSYNC_PERC" = "100 " ] && [ "$DGB2_WALLET_BALANCE" != "" ] && [ "$SM_HIDE_BALANCE" != "YES" ]; then 
             echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
             printf " ║                ║ WALLET BALANCE ║  " && printf "%-${col_width_dgb_wallet_balance}s %-3s\n" "$DGB2_WALLET_BALANCE DGBT" " ║ "
         fi
@@ -5509,9 +6193,10 @@ if [ "$DGA_STATUS" = "running" ] && [ "$DGA_CONSOLE_QUERY" != "" ]; then
 
 elif [ "$DGA_STATUS" = "stopped" ]; then
     printf " ║ DIGIASSET NODE ║         STATUS ║  " && printf "%-${col_width_dgb_status}s %-3s\n" "${txtbred}DigiAsset Node is not running.${txtrst}" " ║ "
-elif [ "$DGA_STATUS" = "not_detected" ] && [ "$SPONSOR_PREVIEW" = "YES" ]; then
-     # Sponsors aren't asked to sponsor (Olly 2026-11-11): no DigiAsset row at all. The line above is the divider that
-     # ends the section before (the same width), so go back up and draw the table's bottom edge over it.
+elif [ "$DGA_STATUS" = "not_detected" ]; then
+     # DigiAsset Core isn't supported yet, so there is no DigiAsset row (Olly 2026-11-30; until 2026-11-30 it asked people
+     # who aren't sponsors to sponsor DigiNode Tools to get it). The line above is the divider that ends the section
+     # before (the same width), so go back up and draw the table's bottom edge over it.
      # (Every DigiByte Node section ends with that divider; with any other status, show a plain row instead.)
      if [[ "$DGB_STATUS" =~ ^(running|stopped|not_detected|startingup)$ ]]; then
          printf '\e[1A' && echo "$sm_row_05"
@@ -5519,12 +6204,6 @@ elif [ "$DGA_STATUS" = "not_detected" ] && [ "$SPONSOR_PREVIEW" = "YES" ]; then
      else
          printf " ║ DIGIASSET NODE ║         STATUS ║  " && printf "%-${col_width_dgb_status_nocolor}s %-3s\n" "DigiAsset Core support is on its way." " ║ "
      fi
-elif [ "$DGA_STATUS" = "not_detected" ]; then
-#    printf " ║ DIGIASSET NODE ║         STATUS ║  " && printf "%-${col_width_dgb_status}s %-3s\n" "${txtbred}DigiAsset Node not detected.${txtrst}" " ║ "
-     printf " ║ DIGIASSET NODE ║         STATUS ║  " && printf "%-${col_width_dgb_status}s %-3s\n" "${txtbylw}Want DigiAsset Core? Please sponsor DigiNode Tools.${txtrst}" " ║ "
-     # Clickable link. The link codes take up no space on screen, so widen the column by their length to keep the border aligned.
-     dga_sponsor_link=$(printf '\e]8;;%s\a%s\e]8;;\a' "$DGNT_SPONSORS_URL" "$DGNT_SPONSORS_URL")
-     printf " ║                ║                ║  " && printf "%-$(( col_width_dgb_status_nocolor + ${#dga_sponsor_link} - ${#DGNT_SPONSORS_URL} ))s %-3s\n" "Sponsor: $dga_sponsor_link" " ║ "
 fi
 
 [ "$dga_row_hidden" = "yes" ] || echo "$sm_row_05" # "╚" "═" "╩" "═" "╩" "═" "╝"
@@ -5670,12 +6349,9 @@ echo "$sm_row_08" # "╚" "═" "╩" "═" "═" "═" "╝"
 
 echo "$sm_row_01" # "╔" "═" "╦" "═" "╦" "═" "╗"
 
-# The network section shows your IP and onion addresses. Press N to hide it, e.g. before sharing a screenshot.
-if [ "$SM_HIDE_NETWORK" = "YES" ]; then
-
-    db_content_c1_c2_c3f " ║ NETWORK        ║                ║  " "Hidden - press N to show your IP addresses"
-
-else
+# The network section shows your IP and onion addresses. Press N to hide it completely, e.g. before sharing a
+# screenshot (the box then starts with the SYSTEM section).
+if [ "$SM_HIDE_NETWORK" != "YES" ]; then
 
     ip4_leftcol=" ║ NETWORK        ║    IP4 ADDRESS ║  "
     ip4_int_off_ext_off="Internal: ${dbcol_bred}$IP4_INTERNAL${dbcol_rst}   External: ${dbcol_bred}$IP4_EXTERNAL${dbcol_rst}"
@@ -5806,9 +6482,9 @@ else
         fi
     fi
 
-fi
+    echo "$sm_row_03" # "╠" "═" "╬" "═" "╬" "═" "╣"
 
-echo "$sm_row_03" # "╠" "═" "╬" "═" "╬" "═" "╣"
+fi
 
 
 
@@ -5877,93 +6553,133 @@ if [ "$OS_NAME" != "" ]; then
 fi
 
 
-# STATUS MONITOR DASHBOARD - SYSTEM - DISK USAGE
+# STATUS MONITOR DASHBOARD - SYSTEM - DISK USAGE / MEMORY USAGE / SWAP USAGE
 
-col_1_2_text="$sys_section_title     DISK USAGE ║  "
-
-if [ "$DGB_DATA_DISKUSED_PERC_CLEAN" -ge "80" ]; then # Display current disk usage percentage in red if it is 80% or over
-    col3_text="${DGB_DATA_DISKUSED_HR}b of ${DGB_DATA_DISKTOTAL_HR}b ( ${dbcol_bred}$DGB_DATA_DISKUSED_PERC${dbcol_rst} )"
-    col4_text="${DGB_DATA_DISKFREE_HR}b free"
-    db_content_c1_c2_c3f_c4 "$col_1_2_text" "$col3_text" "$col4_text"
+# The rows' text (the disk % is shown in red if it is 80% or over)
+disk_row_1_2="$sys_section_title     DISK USAGE ║  "
+if [ "$DGB_DATA_DISKUSED_PERC_CLEAN" -ge "80" ]; then
+    disk_row_3="${DGB_DATA_DISKUSED_HR}b of ${DGB_DATA_DISKTOTAL_HR}b ( ${dbcol_bred}$DGB_DATA_DISKUSED_PERC${dbcol_rst} )"
 else
-    col3_text="${DGB_DATA_DISKUSED_HR}b of ${DGB_DATA_DISKTOTAL_HR}b ( $DGB_DATA_DISKUSED_PERC )"
-    col4_text="${DGB_DATA_DISKFREE_HR}b free"
-    db_content_c1_c2_c3f_c4 "$col_1_2_text" "$col3_text" "$col4_text"
+    disk_row_3="${DGB_DATA_DISKUSED_HR}b of ${DGB_DATA_DISKTOTAL_HR}b ( $DGB_DATA_DISKUSED_PERC )"
 fi
+disk_row_4="${DGB_DATA_DISKFREE_HR}b free"
 
-echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
+mem_row_1_2=" ║                ║   MEMORY USAGE ║  "
+mem_row_3="${RAMUSED_HR}b of ${RAMTOTAL_HR}b"
+mem_row_4="${RAMAVAIL_HR}b free"
 
-
-# STATUS MONITOR DASHBOARD - SYSTEM - MEMORY USAGE
-
-col_1_2_text=" ║                ║   MEMORY USAGE ║  "
-col3_text="${RAMUSED_HR}b of ${RAMTOTAL_HR}b"
-col4_text="${RAMAVAIL_HR}b free"
-db_content_c1_c2_c3f_c4 "$col_1_2_text" "$col3_text" "$col4_text"
-echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
-
-
-# STATUS MONITOR DASHBOARD - SYSTEM - SWAP USAGE
-
+swap_row_show="NO"
 if [ "$SWAPTOTAL_HR" != "0B" ] && [ "$SWAPTOTAL_HR" != "" ]; then # only display the swap file status if there is one, and the current value is above 0B
-    col_1_2_text=" ║                ║     SWAP USAGE ║  "
+    swap_row_show="YES"
+    swap_row_1_2=" ║                ║     SWAP USAGE ║  "
     if [ "$SWAPUSED_HR" = "0B" ]; then # If swap used is 0B, drop the added b, used for Gb or Mb
-        col3_text="${SWAPUSED_HR} of ${SWAPTOTAL_HR}b"
-        col4_text="${SWAPAVAIL_HR}b free"
-        db_content_c1_c2_c3f_c4 "$col_1_2_text" "$col3_text" "$col4_text"
+        swap_row_3="${SWAPUSED_HR} of ${SWAPTOTAL_HR}b"
     else
-        col3_text="${SWAPUSED_HR}b of ${SWAPTOTAL_HR}b"
-        col4_text="${SWAPAVAIL_HR}b free"
-        db_content_c1_c2_c3f_c4 "$col_1_2_text" "$col3_text" "$col4_text"
-    fi  
-    echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"  
-fi 
-
-
-# STATUS MONITOR DASHBOARD - SYSTEM - CPU USAGE (Only displays with 12 cores or less)
-
-# If the cpu_cores value is unset, set the cpucores to 13 so they don't show
-if [ -z "$cpu_cores" ]; then
-    cpu_cores=13
+        swap_row_3="${SWAPUSED_HR}b of ${SWAPTOTAL_HR}b"
+    fi
+    swap_row_4="${SWAPAVAIL_HR}b free"
 fi
 
-if [ "$cpu_cores" -le 12 ]; then
-
-    average_cpu_usage=90
-
-    # Read CPU values from the temporary files (these are updated by a background process)
-    cpu_usage_1=$(cat "$cpu1_file")
-    cpu_usage_2=$(cat "$cpu2_file")
-    average_cpu_usage=$(cat "$avg_file")
-
-    # Setup CPU display array
-    cpu_leftcol=" ║                ║      CPU USAGE ║  "
-    cpu_leftcol2=" ║                ║                ║  "
-    cpu_one_line="$cpu_usage_1$cpu_usage_2"
-    cpu_one_line_width=${#cpu_one_line}
-    cpu_one_line_l1="$cpu_usage_1"
-    cpu_one_line_l2="$cpu_usage_2"
-    # Set to zero if there is no value to avoid launch error
-    if [ "$average_cpu_usage" = "" ]; then
-        average_cpu_usage="0"
+# Usage bars at the start of each row: all the same length, so they line up - the longest that fits on every row that
+# has one (DISK, MEMORY, SWAP and CPU USAGE, and TEMPERATURE on a Raspberry Pi): 40 blocks, 25, 20, 10, or none.
+temperature_bar_candidate="NO"
+if [ "$temperature" != "" ] && [[ "$MODEL" == *"Raspberry Pi"* ]]; then temperature_bar_candidate="YES"; fi
+usage_bar_len=0
+for usage_bar_try in 40 25 20 10; do
+    usage_bar_fits "$disk_row_1_2" "$disk_row_3" "$disk_row_4" "$usage_bar_try" || continue
+    usage_bar_fits "$mem_row_1_2" "$mem_row_3" "$mem_row_4" "$usage_bar_try" || continue
+    if [ "$swap_row_show" = "YES" ]; then
+        usage_bar_fits "$swap_row_1_2" "$swap_row_3" "$swap_row_4" "$usage_bar_try" || continue
     fi
-    if [ "$average_cpu_usage" -ge 80 ]; then
-        cpu_total_perc="Total: ${dbcol_bred}${average_cpu_usage}%${dbcol_rst}"
-    else
-        cpu_total_perc="Total: ${average_cpu_usage}%"
+    usage_bar_fits " ║                ║      CPU USAGE ║  " "100%" "${cpu_cores:-0} cores" "$usage_bar_try" || continue
+    if [ "$temperature_bar_candidate" = "YES" ]; then
+        usage_bar_fits " ║                ║    TEMPERATURE ║  " "$TEMP_C °C     $TEMP_F °F" "" "$usage_bar_try" || continue
     fi
-    cpu_total_perc_width=${#cpu_total_perc}
+    usage_bar_len=$usage_bar_try
+    break
+done
+usage_bars="NO"
+[ "$usage_bar_len" -gt 0 ] && usage_bars="YES"
+# The TEMPERATURE row gets a bar too on a Raspberry Pi (its slow-down point is known), if the other rows have theirs
+temperature_bar_show="NO"
+if [ "$usage_bars" = "YES" ] && [ "$temperature_bar_candidate" = "YES" ]; then
+    temperature_bar_show="YES"
+fi
+if [ "$usage_bars" = "YES" ]; then
+    usage_bar "$DGB_DATA_DISKUSED_PERC_CLEAN" "$usage_bar_len"; [ -n "$REPLY" ] && disk_row_3="$REPLY  $disk_row_3"
+    usage_bar "$RAM_USED_PERC" "$usage_bar_len";                [ -n "$REPLY" ] && mem_row_3="$REPLY  $mem_row_3"
+    usage_bar "$SWAP_USED_PERC" "$usage_bar_len";               [ -n "$REPLY" ] && swap_row_3="$REPLY  $swap_row_3"
+fi
 
-    # Display first IP6 part
-    if [ $term_width -gt $(( cpu_one_line_width + combined_col1_2_width + cpu_total_perc_width + right_border_width )) ]; then
-        db_content_c1_c2_c3f_c4 "$cpu_leftcol" "$cpu_one_line" "$cpu_total_perc"
-    else
-        db_content_c1_c2_c3f_c4 "$cpu_leftcol" "$cpu_one_line_l1" "$cpu_total_perc"
-        db_content_c1_c2_c3f "$cpu_leftcol2" "$cpu_one_line_l2"
-    fi
+db_content_c1_c2_c3f_c4 "$disk_row_1_2" "$disk_row_3" "$disk_row_4"
+echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
 
+db_content_c1_c2_c3f_c4 "$mem_row_1_2" "$mem_row_3" "$mem_row_4"
+echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
+
+if [ "$swap_row_show" = "YES" ]; then
+    db_content_c1_c2_c3f_c4 "$swap_row_1_2" "$swap_row_3" "$swap_row_4"
     echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
+fi
 
+
+# STATUS MONITOR DASHBOARD - SYSTEM - CPU USAGE
+
+# Left: the total across all cores (with a bar, like the rows above). Right: the number of cores, and a small height
+# block for each core showing how busy it is (red when a core is at 95% or more - flat out). If there isn't room for
+# the height blocks, just the number of cores is shown.
+# (The values are worked out every 2 seconds by a background job and read from its files - read is part of bash, so
+# no program is started.)
+average_cpu_usage=""; cpu_core_usages=""
+[ -n "$avg_file" ] && read -r average_cpu_usage < "$avg_file" 2>/dev/null
+[ -n "$cpu1_file" ] && read -r cpu_core_usages < "$cpu1_file" 2>/dev/null
+[[ "$average_cpu_usage" =~ ^[0-9]+$ ]] || average_cpu_usage=0
+
+cpu_leftcol=" ║                ║      CPU USAGE ║  "
+if [ "$average_cpu_usage" -ge 80 ]; then
+    cpu_col3="${dbcol_bred}${average_cpu_usage}%${dbcol_rst}"
+else
+    cpu_col3="${average_cpu_usage}%"
+fi
+if [ "$usage_bars" = "YES" ]; then
+    usage_bar "$average_cpu_usage" "$usage_bar_len"
+    [ -n "$REPLY" ] && cpu_col3="$REPLY  $cpu_col3"
+fi
+
+cpu_heights="▁▂▃▄▅▆▇█"
+cpu_core_count=0; cpu_core_blocks=""; cpu_core_blocks_tight=""
+for cpu_core_usage in $cpu_core_usages; do
+    [[ "$cpu_core_usage" =~ ^[0-9]+$ ]] || continue
+    cpu_core_count=$(( cpu_core_count + 1 ))
+    cpu_level=$(( (cpu_core_usage * 7 + 50) / 100 ))
+    [ "$cpu_level" -gt 7 ] && cpu_level=7
+    if [ "$cpu_core_usage" -ge 95 ]; then
+        cpu_core_block="${dbcol_bred}${cpu_heights:cpu_level:1}${dbcol_rst}"
+    else
+        cpu_core_block="${cpu_heights:cpu_level:1}"
+    fi
+    # Two versions: with a gap between the cores (preferred), and without (if the gaps don't fit)
+    [ -n "$cpu_core_blocks" ] && cpu_core_blocks+=" "
+    cpu_core_blocks+="$cpu_core_block"
+    cpu_core_blocks_tight+="$cpu_core_block"
+done
+[ "$cpu_core_count" -eq 0 ] && cpu_core_count=${cpu_cores:-0}
+if [ "$cpu_core_count" -eq 1 ]; then cpu_col4="1 core"; else cpu_col4="$cpu_core_count cores"; fi
+if [ -n "$cpu_core_blocks" ]; then
+    # Room for the height blocks (at least one space between the two columns)? Try with gaps, then without.
+    dgnt_visible_length "$cpu_col3"; cpu_len3=$REPLY
+    for cpu_try in "$cpu_core_blocks" "$cpu_core_blocks_tight"; do
+        dgnt_visible_length "[ $cpu_col4 $cpu_try ]"; cpu_len4=$REPLY
+        if [ $(( term_width - ${#cpu_leftcol} - right_border_width - cpu_len3 - cpu_len4 )) -ge 1 ]; then
+            cpu_col4="$cpu_col4 $cpu_try"
+            break
+        fi
+    done
+fi
+
+if [ "$cpu_core_count" -gt 0 ]; then
+    db_content_c1_c2_c3f_c4 "$cpu_leftcol" "$cpu_col3" "$cpu_col4"
+    echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
 fi
 
 
@@ -5971,12 +6687,18 @@ fi
 
 if [ "$temperature" != "" ]; then
     col_1_2_text=" ║                ║    TEMPERATURE ║  "
-    col3_text="$TEMP_C °C     $TEMP_F °F"
+    # With a temperature bar in front, the warning has less room
+    temp_bar_text=""; temp_bar_width=0
+    if [ "$temperature_bar_show" = "YES" ]; then
+        temperature_bar "$TEMP_C" "$usage_bar_len"
+        if [ -n "$REPLY" ]; then temp_bar_text="$REPLY  "; temp_bar_width=$(( usage_bar_len + 2 )); fi
+    fi
+    col3_text="${temp_bar_text}$TEMP_C °C     $TEMP_F °F"
     # On a Raspberry Pi, say if it is too hot and slowing itself down (now in red, earlier in yellow)
     if [ "$PI_HEAT" = "now" ]; then
-        col3_text="${dbcol_bred}$TEMP_C °C     $TEMP_F °F     $(pi_fit_col3 "$col_1_2_text" 21 "Too hot: slowing down" "Too hot!")${dbcol_rst}"
+        col3_text="${temp_bar_text}${dbcol_bred}$TEMP_C °C     $TEMP_F °F     $(pi_fit_col3 "$col_1_2_text" $(( 21 + temp_bar_width )) "Too hot: slowing down" "Too hot!")${dbcol_rst}"
     elif [ "$PI_HEAT" = "earlier" ]; then
-        col3_text="$TEMP_C °C     $TEMP_F °F     ${dbcol_bylw}$(pi_fit_col3 "$col_1_2_text" 21 "Got too hot earlier" "Too hot earlier")${dbcol_rst}"
+        col3_text="${temp_bar_text}$TEMP_C °C     $TEMP_F °F     ${dbcol_bylw}$(pi_fit_col3 "$col_1_2_text" $(( 21 + temp_bar_width )) "Got too hot earlier" "Too hot earlier")${dbcol_rst}"
     fi
     db_content_c1_c2_c3f "$col_1_2_text" "$col3_text"
     echo "$sm_row_04" # "║" " " "╠" "═" "╬" "═" "╣"
@@ -6011,9 +6733,9 @@ printf "%${term_width}s\n"
 # STATUS MONITOR DASHBOARD - DIGIFACT
 
 # Display a random DigiFact
-if [ "$DGB_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "NO" ] && [ $DGB_CONNECTIONS -ge 9 ]; then
+if [ "$DGB_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "NO" ] && [ "${DGB_CONNECTIONS:-0}" -ge 9 ]; then
     display_digifact_termwidth
-elif [ "$DGB_STATUS" = "running" ] && [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ] && [ $DGB_CONNECTIONS -ge 9 ] && [ $DGB2_CONNECTIONS -ge 9 ]; then
+elif [ "$DGB_STATUS" = "running" ] && [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ] && [ "${DGB_CONNECTIONS:-0}" -ge 9 ] && [ "${DGB2_CONNECTIONS:-0}" -ge 9 ]; then
     display_digifact_termwidth
 fi
 
@@ -6033,13 +6755,7 @@ printf "%${term_width}s\n"
 
 # STATUS MONITOR DASHBOARD - QUIT MESSAGE
 
-if [ "$IPFS_PORT_TEST_ENABLED" = "YES" ] && [ "$DGA_CONSOLE_QUERY" != "" ] && [ "$IPFS_PORT_NUMBER" != "" ] && [ "$IP4_EXTERNAL" != "OFFLINE" ] && [ "$IP4_EXTERNAL" != "" ]; then
-    echo "$quit_messsage_with_port_test"
-elif [ "$DGB_MAINNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "MAINNET" ]; then
-    echo "$quit_messsage_with_port_test"
-elif [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "TESTNET" ]; then
-    echo "$quit_messsage_with_port_test"
-elif [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB2_STATUS" = "running" ] && [ "$DGB_DUAL_NODE" = "YES" ]; then
+if [ "$port_test_offer" = "YES" ]; then
     echo "$quit_messsage_with_port_test"
 else
     echo "$quit_message"
@@ -6155,17 +6871,55 @@ if [ "$STARTUP_LOOP" = true ]; then
 
 fi
 
-# end output double buffer
-if [ "$terminal_resized" = "no" ]; then
+# Wait until the next whole second before showing the frame, listening for a key press meanwhile, so every frame
+# appears exactly a second after the last one - however much work this refresh had to do (every 10 seconds and every
+# minute there is more). A key press stops the wait: this frame is shown at once, and so is the next one, which
+# shows what the key changed. If this refresh took a second or more, the frame is shown straight away.
+# (Without EPOCHREALTIME, i.e. bash older than 5, the frame is shown at once and it waits 0.1 seconds as before.)
+input=""
+if [ "$STARTUP_LOOP" != true ] && [ "$dash_show_now" != "YES" ] && [ -n "$dash_shown_at" ] && [ -n "$EPOCHREALTIME" ]; then
+    # Wait until the second the clock in this frame shows (dash_shown_at, worked out at the start of the loop)
+    loop_now_us=${EPOCHREALTIME//[.,]/}
+    loop_wait_us=$(( dash_shown_at * 1000000 - loop_now_us ))
+    if [ "$loop_wait_us" -gt 0 ]; then
+        if [ "$loop_wait_us" -ge 1000000 ]; then
+            loop_wait="1"
+        else
+            printf -v loop_wait '0.%06d' "$loop_wait_us"
+        fi
+        read -t "$loop_wait" -s -n 1 input
+    fi
+fi
+dash_show_now="NO"
+
+# end output double buffer (if a key was pressed during the wait, this frame is skipped: the next one, shown straight
+# away, shows what the key changed)
+if [ "$terminal_resized" = "no" ] && [ -z "$input" ]; then
     change_tip="yes"
-    echo "$output"
+    # Synchronized output: the terminal holds the frame until it has all of it, then shows it at once, so it is never
+    # seen half drawn (iTerm2, Windows Terminal, kitty, Ghostty, WezTerm, Alacritty...). Terminals without it ignore
+    # the two codes. Sent as one write with the frame.
+    printf '\e[?2026h%s\n\e[?2026l' "$output"
+    dash_last_shown=$dash_shown_at
 fi
 
 # Display the quit message on exit
 trap quit_message EXIT
 
-# sleep 1
-read -t 0.1 -s -n 1 input
+# Check for a key press, if there wasn't one during the wait
+if [ -z "$input" ]; then
+    if [ -n "$EPOCHREALTIME" ]; then
+        read -t 0.01 -s -n 1 input
+    else
+        read -t 0.1 -s -n 1 input
+    fi
+fi
+
+# A key was pressed: show the next frame straight away, so the change shows at once (and the clock carries on from
+# the frame on screen)
+if [ -n "$input" ]; then
+    dash_show_now="YES"
+fi
 
     # N: show or hide the network section (IP and onion addresses), e.g. before taking a screenshot to share
     if [ "$input" = "n" ] || [ "$input" = "N" ]; then
@@ -6174,126 +6928,46 @@ read -t 0.1 -s -n 1 input
         else
             SM_HIDE_NETWORK="YES"
         fi
-        # Update the footer to say "show" or "hide"
+        # The footer says "show" or "hide", so rebuild it
         generate_quit_message="yes"
         generate_quit_message_with_porttest="yes"
         input=""
     fi
 
-    if [ "$IPFS_PORT_TEST_ENABLED" = "YES" ] && [ "$DGA_CONSOLE_QUERY" != "" ] && [ "$IPFS_PORT_NUMBER" != "" ] && [ "$IP4_EXTERNAL" != "OFFLINE" ] && [ "$IP4_EXTERNAL" != "" ]; then
-
-        case "$input" in
-            "P")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "p")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "Q")
-                echo "Exiting..."
-                exit
-                ;;
-            "q")
-                echo "Exiting..."
-                exit
-                ;;
-        esac
-
-    elif [ "$DGB_MAINNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "MAINNET" ] && [ "$IP4_EXTERNAL" != "OFFLINE" ] && [ "$IP4_EXTERNAL" != "" ]; then
-
-        case "$input" in
-            "P")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "p")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "Q")
-                echo "Exiting..."
-                exit
-                ;;
-            "q")
-                echo "Exiting..."
-                exit
-                ;;
-        esac
-
-    elif [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "TESTNET" ] && [ "$IP4_EXTERNAL" != "OFFLINE" ] && [ "$IP4_EXTERNAL" != "" ]; then
-
-        case "$input" in
-            "P")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "p")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "Q")
-                echo "Exiting..."
-                exit
-                ;;
-            "q")
-                echo "Exiting..."
-                exit
-                ;;
-        esac
-
-    elif [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ] && [ "$DGB2_STATUS" = "running" ] && [ "$IP4_EXTERNAL" != "OFFLINE" ] && [ "$IP4_EXTERNAL" != "" ]; then
-
-        case "$input" in
-            "P")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "p")
-                echo "Running Port test..."
-                loopcounter=0
-                auto_quit_counter=$(date +%s)
-                port_test
-                ;;
-            "Q")
-                echo "Exiting..."
-                exit
-                ;;
-            "q")
-                echo "Exiting..."
-                exit
-                ;;
-        esac
-
-    else
-
-        case "$input" in
-            "Q")
-                echo "Exiting..."
-                exit
-                ;;
-            "q")
-                echo "Exiting..."
-                exit
-                ;;
-        esac
-
+    # W: show or hide the WALLET BALANCE row(s), e.g. before taking a screenshot to share (only while there is one)
+    if { [ "$input" = "w" ] || [ "$input" = "W" ]; } && [ "$wallet_row_available" = "YES" ]; then
+        if [ "$SM_HIDE_BALANCE" = "YES" ]; then
+            SM_HIDE_BALANCE="NO"
+        else
+            SM_HIDE_BALANCE="YES"
+        fi
+        # The footer says "show" or "hide", so rebuild it
+        generate_quit_message="yes"
+        generate_quit_message_with_porttest="yes"
+        input=""
     fi
+
+    case "$input" in
+        "P"|"p")
+            if [ "$port_test_offer" = "YES" ]; then
+                # Every test has already passed: test every running node again (the port test skips a port that has
+                # passed, so mark them as due)
+                if [ "$port_test_due" != "YES" ]; then
+                    if [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "MAINNET" ]; then DGB_MAINNET_PORT_TEST_ENABLED="YES"; fi
+                    if [ "$DGB_STATUS" = "running" ] && [ "$DGB_NETWORK_CURRENT" = "TESTNET" ]; then DGB_TESTNET_PORT_TEST_ENABLED="YES"; fi
+                    if [ "$DGB_DUAL_NODE" = "YES" ] && [ "$DGB2_STATUS" = "running" ]; then DGB_TESTNET_PORT_TEST_ENABLED="YES"; fi
+                fi
+                echo "Running Port test..."
+                loopcounter=0
+                auto_quit_counter=$(date +%s)
+                port_test
+            fi
+            ;;
+        "Q"|"q")
+            echo "Exiting..."
+            exit
+            ;;
+    esac
 
 # Any key press resets the auto_quit_counter
 if [ "${#input}" != 0 ]; then
@@ -6306,8 +6980,155 @@ done
 }
 
 
+# Fireworks over the port test results when every port test passes (from the P key): bursts of colour pop at random
+# places across the window, a few at a time, into rings of sparks that spread, fall and fade, while confetti drifts
+# down from the top. About 5 seconds (at most 100 frames); any key stops it.
+# $1 = the port tester's output (recorded while it ran): every frame redraws it in place, line by line, then draws
+# the sparks on top, so the results stay readable and nothing blanks between frames. Positions and speeds are in
+# hundredths of a cell, so it is all whole-number bash arithmetic (no bc, no subshells per frame). A terminal cell is
+# about twice as tall as it is wide, so sideways speeds are doubled to make the bursts round. Skipped in a small
+# window, or when UI_FIREWORKS is NO in diginode.settings.
+dgnt_fireworks() {
+    [ "$UI_FIREWORKS" = "NO" ] && return
+    local cols=${COLUMNS:-0} rows=${LINES:-0}
+    cols=$(tput cols 2>/dev/null || echo "$cols"); rows=$(tput lines 2>/dev/null || echo "$rows")
+    if [ "${cols:-0}" -lt 50 ] || [ "${rows:-0}" -lt 18 ]; then return; fi
+
+    # The results as they are on screen: what follows the port tester's clear, only the lines that fit (as when the
+    # output scrolled), each line cleared to its end so last frame's sparks go
+    local bg=$1 line
+    bg=${bg##*$'\e[2J'}
+    bg=${bg##*$'\e[3J'}
+    local -a bglines=()
+    mapfile -t bglines <<< "$bg"
+    [ ${#bglines[@]} -gt $(( rows - 1 )) ] && bglines=("${bglines[@]: -$(( rows - 1 ))}")
+    bg=$'\e[H'
+    for line in "${bglines[@]}"; do bg+="${line}"$'\e[0m\e[K\n'; done
+    bg+=$'\e[J'
+
+    # 16 directions round a circle (cos and sin x 100)
+    local -a cosv=(100 92 71 38 0 -38 -71 -92 -100 -92 -71 -38 0 38 71 92)
+    local -a sinv=(0 38 71 92 100 92 71 38 0 -38 -71 -92 -100 -92 -71 -38)
+    local -a palette=(91 92 93 94 95 96)
+    local -a confetti=("'" ',' '`' '*' '+' '.')
+
+    # Bursts: column, row, colour, the frame it pops. One per 20 columns, 4 to 8, spread across the window in a random
+    # order, in the top two thirds, a few frames apart.
+    local nb=$(( cols / 20 )); [ $nb -lt 4 ] && nb=4; [ $nb -gt 8 ] && nb=8
+    local -a bx=() by=() bc=() bt=() slots=()
+    local i j k s x y
+    for (( i=0; i<nb; i++ )); do slots+=("$i"); done
+    for (( i=nb-1; i>0; i-- )); do j=$(( RANDOM % (i+1) )); k=${slots[i]}; slots[i]=${slots[j]}; slots[j]=$k; done
+    local c0=$(( RANDOM % 6 )) lastburst=0
+    for (( i=0; i<nb; i++ )); do
+        bx[i]=$(( (slots[i] * 2 + 1) * cols / (nb * 2) + RANDOM % 7 - 3 ))
+        by[i]=$(( rows / 8 + RANDOM % (rows / 2 + 1) ))
+        bc[i]=${palette[(c0 + i) % 6]}
+        bt[i]=$(( i * 6 + RANDOM % 4 ))
+        [ ${bt[i]} -gt $lastburst ] && lastburst=${bt[i]}
+    done
+
+    # Sparks and confetti: x, y, speeds (all x100), frames left to live, colour, and the confetti's character (empty
+    # for a spark)
+    local -a px=() py=() vx=() vy=() pl=() pc=() pch=()
+    local np=0 first=0 spawn=$(( cols / 100 + 1 ))
+
+    local frame=0 maxframes=100 now ch col row live key
+    printf '\e[?25l'
+    while [ $frame -lt $maxframes ]; do
+        now=""
+
+        # Bursts: a white flash, then two rings of sparks (an outer one in the burst's colour, an inner white one)
+        for (( i=0; i<nb; i++ )); do
+            [ ${bt[i]} -eq $frame ] || continue
+            x=$(( (bx[i] - 1) * 100 + 50 )); y=$(( (by[i] - 1) * 100 + 50 ))
+            now+="\e[${by[i]};${bx[i]}H\e[1;97m*"
+            for (( k=0; k<16; k++ )); do
+                px[np]=$x; py[np]=$y
+                s=$(( 85 + RANDOM % 30 )); vx[np]=$(( cosv[k] * 125 * s / 10000 )); vy[np]=$(( sinv[k] * 62 * s / 10000 ))
+                pl[np]=$(( 24 + RANDOM % 8 )); pc[np]=${bc[i]}; pch[np]=""; np=$(( np + 1 ))
+                px[np]=$x; py[np]=$y
+                s=$(( 80 + RANDOM % 40 )); vx[np]=$(( cosv[k] * 70 * s / 10000 )); vy[np]=$(( sinv[k] * 35 * s / 10000 ))
+                pl[np]=$(( 18 + RANDOM % 8 )); pc[np]=97; pch[np]=""; np=$(( np + 1 ))
+            done
+        done
+
+        # Confetti from the top (every other frame) for the first 2 seconds or so, in every colour
+        if [ $frame -ge 2 ] && [ $frame -le 36 ] && [ $(( frame % 2 )) -eq 0 ]; then
+            for (( k=0; k<spawn; k++ )); do
+                px[np]=$(( RANDOM % cols * 100 )); py[np]=0
+                vx[np]=$(( RANDOM % 41 - 20 )); vy[np]=$(( 60 + RANDOM % 40 ))
+                pl[np]=$(( 22 + RANDOM % 16 )); pc[np]=${palette[RANDOM % 6]}; pch[np]=${confetti[RANDOM % 6]}; np=$(( np + 1 ))
+            done
+        fi
+
+        # Move everything. Sparks slow down, fall and fade from * to + to · to .; confetti drifts down, swaying, and fades
+        # out on the way.
+        # (Sparks and confetti that have gone are skipped: "first" is the oldest one still going.)
+        live=0
+        while (( first < np && pl[first] == 0 )); do (( first++ )); done
+        for (( k=first; k<np; k++ )); do
+            (( pl[k] != 0 )) || continue
+            (( px[k] += vx[k], py[k] += vy[k], pl[k]-- ))
+            if [ -n "${pch[k]}" ]; then
+                (( vx[k] += RANDOM % 11 - 5, vx[k] > 30 ? vx[k] = 30 : 0, vx[k] < -30 ? vx[k] = -30 : 0 ))
+            else
+                (( vx[k] = vx[k] * 90 / 100, vy[k] = vy[k] * 90 / 100 + 4 ))
+            fi
+            live=1
+            (( col = px[k] / 100 + 1, row = py[k] / 100 + 1 ))
+            (( col < 1 || col > cols || row < 1 || row >= rows )) && continue
+            if [ -n "${pch[k]}" ]; then
+                if   (( pl[k] > 14 )); then ch="\e[1;${pc[k]}m${pch[k]}"
+                elif (( pl[k] > 6 ));  then ch="\e[0;${pc[k]}m${pch[k]}"
+                else ch="\e[2;${pc[k]}m${pch[k]}"
+                fi
+            elif (( pl[k] > 16 )); then ch="\e[1;${pc[k]}m*"
+            elif (( pl[k] > 9 ));    then ch="\e[0;${pc[k]}m+"
+            elif (( pl[k] > 4 ));    then ch="\e[0;${pc[k]}m·"
+            else ch="\e[2;${pc[k]}m."
+            fi
+            now+="\e[${row};${col}H${ch}"
+        done
+
+        # The results, then this frame's sparks and confetti on top
+        printf '\e[?2026h%s%b\e[0m\e[?2026l' "$bg" "$now"
+
+        frame=$(( frame + 1 ))
+        # Stop once every burst has popped, the confetti has stopped and everything has faded or fallen
+        if [ $frame -gt $lastburst ] && [ $frame -gt 36 ] && [ $live -eq 0 ]; then break; fi
+        if read -t 0.05 -n 1 -s -r key; then break; fi
+    done
+    # Leave the results as they were
+    printf '\e[?2026h%s\e[?2026l' "$bg"
+}
+
+# True when this port test found every DigiByte node's port open: at least one passed just now, none failed or hit an
+# error, and no node still has a test waiting (e.g. one that was skipped because it was still starting up)
+dgnt_ports_all_open() {
+    local s any=no
+    for s in "$DGB_MAINNET_PORT_FWD_STATUS" "$DGB_TESTNET_PORT_FWD_STATUS" "$IPFS_PORT_FWD_STATUS_NOW"; do
+        case "$s" in
+            OPEN) any=yes;;
+            "") ;;
+            *) return 1;;
+        esac
+    done
+    [ "$any" = "yes" ] || return 1
+    if [ -n "$DGB_MAINNET_STATUS" ] && [ "$DGB_MAINNET_PORT_TEST_ENABLED" = "YES" ]; then return 1; fi
+    if [ -n "$DGB_TESTNET_STATUS" ] && [ "$DGB_TESTNET_PORT_TEST_ENABLED" = "YES" ]; then return 1; fi
+    return 0
+}
+
 # This will run the port test
 port_test() {
+
+# Record what the port tester shows, so fireworks can be drawn over the results if every port is open
+port_test_log=$(mktemp 2>/dev/null)
+if [ -n "$port_test_log" ]; then
+    exec 5>&1
+    exec > >(tee "$port_test_log")
+fi
 
 clear -x
 
@@ -6372,6 +7193,7 @@ PORT_TEST_DATE=$(date +%s)
 
 
 # Reset DigiByte mainnet node port test variables
+IPFS_PORT_FWD_STATUS_NOW=""
 DGB_MAINNET_PORT_TEST_QUERY_CMD=""
 DGB_MAINNET_PORT_FWD_STATUS=""
 DGB_MAINNET_PORT_TEST_ID=""
@@ -7099,6 +7921,7 @@ if [ "$DGA_STATUS" = "running" ] && [ "$IPFS_PORT_TEST_ENABLED" = "YES" ]; then
             IPFS_PORT_TEST_ENABLED="YES"
             sed -i -e "/^IPFS_PORT_TEST_ENABLED=/s|.*|IPFS_PORT_TEST_ENABLED=\"$IPFS_PORT_TEST_ENABLED\"|" $DGNT_SETTINGS_FILE
             IPFS_PORT_FWD_STATUS="CLOSED"
+            IPFS_PORT_FWD_STATUS_NOW="CLOSED"
             sed -i -e "/^IPFS_PORT_FWD_STATUS=/s|.*|IPFS_PORT_FWD_STATUS=\"$IPFS_PORT_FWD_STATUS\"|" $DGNT_SETTINGS_FILE
             IPFS_PORT_TEST_PASS_DATE=""
             sed -i -e "/^IPFS_PORT_TEST_PASS_DATE=/s|.*|IPFS_PORT_TEST_PASS_DATE=|" $DGNT_SETTINGS_FILE
@@ -7136,6 +7959,18 @@ fi
 echo ""
 echo ""
 
+# Stop recording (and give tee a moment to finish), then celebrate if every port is open
+if [ -n "$port_test_log" ]; then
+    exec 1>&5 5>&-
+    sleep 0.2
+    if dgnt_ports_all_open && [ -s "$port_test_log" ]; then
+        sleep 1
+        dgnt_fireworks "$(< "$port_test_log")"
+    fi
+    rm -f "$port_test_log"
+fi
+
+echo ""
 read -t 60 -n 1 -s -r -p "            < Press any key to return to the dashboard. >"
 
 clear -x

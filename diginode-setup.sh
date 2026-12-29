@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-#           Name:  DigiNode Setup v26.11.02
+#           Name:  DigiNode Setup v26.12.01
 #
 #        Purpose:  Install and manage a DigiByte Node and DigiAsset Node via the linux command line.
 #          
@@ -16,8 +16,8 @@
 #
 # -----------------------------------------------------------------------------------------------------
 
-DGNT_VER_LIVE=26.11.02
-# Last Updated: 2026-11-17
+DGNT_VER_LIVE=26.12.01
+# Last Updated: 2026-12-29
 
 # Convert to a fixed width string of 9 characters to display in the script
 DGNT_VER_LIVE_FW=$(printf "%-9s" "v$DGNT_VER_LIVE")
@@ -145,7 +145,7 @@ DGNT_WEBSITE_URL=https://diginode.tools
 
 # DigiNode.Tools Help URLs
 DGBH_URL_INTRO=https://diginode.tools                                           # Link to introduction what a DigiNode is. Shown in welcome box.
-DGBH_URL_CUSTOM=https://diginode.tools/faq                                      # Information on customizing your install by editing diginode.settings
+DGBH_URL_CUSTOM=https://diginode.tools/advanced-features/                       # Information on customizing your install by editing diginode.settings
 DGBH_URL_HARDWARE=https://diginode.tools/build-your-own-raspberry-pi-diginode/  # Advice on what hardware to get
 DGBH_URL_USERCHANGE=https://diginode.tools/faq                                  # Advice on why you should change the username
 DGBH_URL_HOSTCHANGE=https://diginode.tools/faq                                  # Advice on why you should change the hostname
@@ -2155,122 +2155,105 @@ generate_node_uid() {
 # OLD VERSION_CODENAME
 
 # Lookup disk usage, and store in diginode.settings if present
+#
+# Usage: update_disk_usage [quick]
+#
+# 'quick' only checks the free space on the disks (df, fast) and keeps the sizes of the blockchain folders from last
+# time. Working those out (du) means reading every folder of the blockchain, which takes a while on a Raspberry Pi,
+# so DigiNode Dashboard checks the free space every 10 seconds but the folder sizes only once a minute.
+# Each df and du runs once, and diginode.settings is written once (it was 23 separate rewrites).
 update_disk_usage() {
 
-        # Update current disk usage variables
-        BOOT_DISKUSED_HR=$(df $USER_HOME -h --output=used | tail -n +2)
-        BOOT_DISKUSED_KB=$(df $USER_HOME --output=used | tail -n +2)
-        BOOT_DISKUSED_PERC=$(df $USER_HOME --output=pcent | tail -n +2)
-        BOOT_DISKFREE_HR=$(df $USER_HOME -h --si --output=avail | tail -n +2)
-        BOOT_DISKFREE_KB=$(df $USER_HOME --output=avail | tail -n +2)
+        local dgb_disk_size dgb_disk_avail_kb
 
-        # Update current data disk usage variables
-        DGB_DATA_TOTALDISK_KB=$(df $DGB_DATA_LOCATION | tail -1 | awk '{print $2}')
-        DGB_DATA_DISKUSED_HR=$(df $DGB_DATA_LOCATION -h --output=used | tail -n +2)
-        DGB_DATA_DISKUSED_KB=$(df $DGB_DATA_LOCATION --output=used | tail -n +2)
-        DGB_DATA_DISKUSED_PERC=$(df $DGB_DATA_LOCATION --output=pcent | tail -n +2)
-        DGB_DATA_DISKFREE_HR=$(df $DGB_DATA_LOCATION -h --si --output=avail | tail -n +2)
-        DGB_DATA_DISKFREE_KB=$(df $DGB_DATA_LOCATION --output=avail | tail -n +2)
+        # Free space on the disk holding the home folder (the boot disk): used / used % / free
+        { read -r _; read -r BOOT_DISKUSED_KB BOOT_DISKUSED_PERC BOOT_DISKFREE_KB; } < <(df -k --output=used,pcent,avail "$USER_HOME" 2>/dev/null)
+        { read -r _; read -r BOOT_DISKUSED_HR; } < <(df -h --output=used "$USER_HOME" 2>/dev/null)
+        { read -r _; read -r BOOT_DISKFREE_HR; } < <(df -h --si --output=avail "$USER_HOME" 2>/dev/null)
 
-        # DigiByte mainnet disk used
-        if [ -d "$DGB_DATA_LOCATION" ]; then
-            DGB_DATA_DISKUSED_MAIN_HR=$(du -sh --exclude=testnet4 --exclude=testnet26 --exclude=regtest --exclude=signet $DGB_DATA_LOCATION 2>/dev/null | awk '{print $1}')
-            DGB_DATA_DISKUSED_MAIN_KB=$(du -sk --exclude=testnet4 --exclude=testnet26 --exclude=regtest --exclude=signet $DGB_DATA_LOCATION 2>/dev/null | awk '{print $1}')
-            DGB_DATA_DISKUSED_MAIN_PERC=$(echo "scale=2; ($DGB_DATA_DISKUSED_MAIN_KB*100/$DGB_DATA_TOTALDISK_KB)" | bc)
-        else
-            DGB_DATA_DISKUSED_MAIN_HR=""
-            DGB_DATA_DISKUSED_MAIN_KB=""
-            DGB_DATA_DISKUSED_MAIN_PERC=""
-        fi
-
-        # DigiByte testnet disk used
-        if [ -d "$DGB_DATA_LOCATION/$DGB_TESTNET_DIR" ]; then
-            DGB_DATA_DISKUSED_TEST_HR=$(du -sh $DGB_DATA_LOCATION/$DGB_TESTNET_DIR 2>/dev/null | awk '{print $1}')
-            DGB_DATA_DISKUSED_TEST_KB=$(du -sk $DGB_DATA_LOCATION/$DGB_TESTNET_DIR 2>/dev/null | awk '{print $1}')
-            DGB_DATA_DISKUSED_TEST_PERC=$(echo "scale=2; ($DGB_DATA_DISKUSED_TEST_KB*100/$DGB_DATA_TOTALDISK_KB)" | bc)
-        else
-            DGB_DATA_DISKUSED_TEST_HR=""
-            DGB_DATA_DISKUSED_TEST_KB=""
-            DGB_DATA_DISKUSED_TEST_PERC=""
-        fi
-
-        # DigiByte regtest disk used
-        if [ -d "$DGB_DATA_LOCATION/regtest" ]; then
-            DGB_DATA_DISKUSED_REGTEST_HR=$(du -sh $DGB_DATA_LOCATION/regtest 2>/dev/null | awk '{print $1}')
-            DGB_DATA_DISKUSED_REGTEST_KB=$(du -sk $DGB_DATA_LOCATION/regtest 2>/dev/null | awk '{print $1}')
-            DGB_DATA_DISKUSED_REGTEST_PERC=$(echo "scale=2; ($DGB_DATA_DISKUSED_REGTEST_KB*100/$DGB_DATA_TOTALDISK_KB)" | bc)
-        else
-            DGB_DATA_DISKUSED_REGTEST_HR=""
-            DGB_DATA_DISKUSED_REGTEST_KB=""
-            DGB_DATA_DISKUSED_REGTEST_PERC=""
-        fi
-
-        # DigiByte signet disk used
-        if [ -d "$DGB_DATA_LOCATION/signet" ]; then
-            DGB_DATA_DISKUSED_SIGNET_HR=$(du -sh $DGB_DATA_LOCATION/signet 2>/dev/null | awk '{print $1}')
-            DGB_DATA_DISKUSED_SIGNET_KB=$(du -sk $DGB_DATA_LOCATION/signet 2>/dev/null | awk '{print $1}')
-            DGB_DATA_DISKUSED_SIGNET_PERC=$(echo "scale=2; ($DGB_DATA_DISKUSED_SIGNET_KB*100/$DGB_DATA_TOTALDISK_KB)" | bc)
-        else
-            DGB_DATA_DISKUSED_SIGNET_HR=""
-            DGB_DATA_DISKUSED_SIGNET_KB=""
-            DGB_DATA_DISKUSED_SIGNET_PERC=""
-        fi
-
-        # IPFS disk used
-        if [ -d "$IPFS_SETTINGS_LOCATION" ]; then
-            IPFS_DATA_DISKUSED_HR=$(du -sh $USER_HOME/.ipfs 2>/dev/null | awk '{print $1}')
-            IPFS_DATA_DISKUSED_KB=$(du -sk $USER_HOME/.ipfs 2>/dev/null | awk '{print $1}')
-            IPFS_DATA_DISKUSED_PERC=$(echo "scale=2; ($IPFS_DATA_DISKUSED_KB*100/$DGB_DATA_TOTALDISK_KB)" | bc)
-        else
-            IPFS_DATA_DISKUSED_HR=""
-            IPFS_DATA_DISKUSED_KB=""
-            IPFS_DATA_DISKUSED_PERC=""
-        fi
-
-        # Trim white space from disk variables
-        BOOT_DISKUSED_HR=$(echo -e " \t $BOOT_DISKUSED_HR \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-        BOOT_DISKUSED_KB=$(echo -e " \t $BOOT_DISKUSED_KB \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-        BOOT_DISKUSED_PERC=$(echo -e " \t $BOOT_DISKUSED_PERC \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-        BOOT_DISKFREE_HR=$(echo -e " \t $BOOT_DISKFREE_HR \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-        BOOT_DISKFREE_KB=$(echo -e " \t $BOOT_DISKFREE_KB \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-        DGB_DATA_DISKUSED_HR=$(echo -e " \t $DGB_DATA_DISKUSED_HR \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-        DGB_DATA_DISKUSED_KB=$(echo -e " \t $DGB_DATA_DISKUSED_KB \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-        DGB_DATA_DISKUSED_PERC=$(echo -e " \t $DGB_DATA_DISKUSED_PERC \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-        DGB_DATA_DISKFREE_HR=$(echo -e " \t $DGB_DATA_DISKFREE_HR \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-        DGB_DATA_DISKFREE_KB=$(echo -e " \t $DGB_DATA_DISKFREE_KB \t " | sed 's/^[ \t]*//;s/[ \t]*$//')
-
+        # Free space on the disk holding the DigiByte data
+        { read -r _; read -r DGB_DATA_TOTALDISK_KB DGB_DATA_DISKUSED_KB DGB_DATA_DISKUSED_PERC DGB_DATA_DISKFREE_KB; } < <(df -k --output=size,used,pcent,avail "$DGB_DATA_LOCATION" 2>/dev/null)
+        { read -r _; read -r DGB_DATA_DISKUSED_HR; } < <(df -h --output=used "$DGB_DATA_LOCATION" 2>/dev/null)
+        { read -r _; read -r DGB_DATA_DISKFREE_HR; } < <(df -h --si --output=avail "$DGB_DATA_LOCATION" 2>/dev/null)
 
         # Get clean percentage (no percentage symbol)
-        DGB_DATA_DISKUSED_PERC_CLEAN=$(echo -e " \t $DGB_DATA_DISKUSED_PERC \t " | cut -d'%' -f1)
+        DGB_DATA_DISKUSED_PERC_CLEAN=${DGB_DATA_DISKUSED_PERC%\%}
 
-        # Update diginode.settings file it it exists
+        local settings_updates=(
+            BOOT_DISKFREE_HR BOOT_DISKFREE_KB BOOT_DISKUSED_HR BOOT_DISKUSED_KB BOOT_DISKUSED_PERC
+            DGB_DATA_TOTALDISK_KB DGB_DATA_DISKFREE_HR DGB_DATA_DISKFREE_KB DGB_DATA_DISKUSED_HR DGB_DATA_DISKUSED_KB DGB_DATA_DISKUSED_PERC
+        )
+
+        if [ "$1" != "quick" ]; then
+
+            # Size of a folder: KB and human-readable (e.g. 45G, 687M - the same as du -h gives), with one du.
+            # Usage: dgnt_folder_size <PREFIX> <du arguments...>  - sets <PREFIX>_HR, _KB and _PERC (of the data disk)
+            dgnt_folder_size() {
+                local prefix=$1 kb=""
+                shift
+                read -r kb _ < <(du -sk "$@" 2>/dev/null)
+                if [ -n "$kb" ]; then
+                    printf -v "${prefix}_KB" '%s' "$kb"
+                    printf -v "${prefix}_HR" '%s' "$(numfmt --to=iec --round=up $((kb * 1024)))"
+                    printf -v "${prefix}_PERC" '%s' "$(awk -v k="$kb" -v t="$DGB_DATA_TOTALDISK_KB" 'BEGIN { if (t > 0) printf "%.2f", int(k * 100 * 100 / t) / 100 }')"
+                else
+                    printf -v "${prefix}_KB" '%s' ""
+                    printf -v "${prefix}_HR" '%s' ""
+                    printf -v "${prefix}_PERC" '%s' ""
+                fi
+            }
+
+            # DigiByte mainnet disk used
+            if [ -d "$DGB_DATA_LOCATION" ]; then
+                dgnt_folder_size DGB_DATA_DISKUSED_MAIN --exclude=testnet4 --exclude=testnet26 --exclude=regtest --exclude=signet $DGB_DATA_LOCATION
+            else
+                DGB_DATA_DISKUSED_MAIN_HR=""; DGB_DATA_DISKUSED_MAIN_KB=""; DGB_DATA_DISKUSED_MAIN_PERC=""
+            fi
+
+            # DigiByte testnet disk used
+            if [ -d "$DGB_DATA_LOCATION/$DGB_TESTNET_DIR" ]; then
+                dgnt_folder_size DGB_DATA_DISKUSED_TEST $DGB_DATA_LOCATION/$DGB_TESTNET_DIR
+            else
+                DGB_DATA_DISKUSED_TEST_HR=""; DGB_DATA_DISKUSED_TEST_KB=""; DGB_DATA_DISKUSED_TEST_PERC=""
+            fi
+
+            # DigiByte regtest disk used
+            if [ -d "$DGB_DATA_LOCATION/regtest" ]; then
+                dgnt_folder_size DGB_DATA_DISKUSED_REGTEST $DGB_DATA_LOCATION/regtest
+            else
+                DGB_DATA_DISKUSED_REGTEST_HR=""; DGB_DATA_DISKUSED_REGTEST_KB=""; DGB_DATA_DISKUSED_REGTEST_PERC=""
+            fi
+
+            # DigiByte signet disk used
+            if [ -d "$DGB_DATA_LOCATION/signet" ]; then
+                dgnt_folder_size DGB_DATA_DISKUSED_SIGNET $DGB_DATA_LOCATION/signet
+            else
+                DGB_DATA_DISKUSED_SIGNET_HR=""; DGB_DATA_DISKUSED_SIGNET_KB=""; DGB_DATA_DISKUSED_SIGNET_PERC=""
+            fi
+
+            # IPFS disk used
+            if [ -d "$IPFS_SETTINGS_LOCATION" ]; then
+                dgnt_folder_size IPFS_DATA_DISKUSED $USER_HOME/.ipfs
+            else
+                IPFS_DATA_DISKUSED_HR=""; IPFS_DATA_DISKUSED_KB=""; IPFS_DATA_DISKUSED_PERC=""
+            fi
+
+            settings_updates+=(
+                DGB_DATA_DISKUSED_MAIN_HR DGB_DATA_DISKUSED_MAIN_KB DGB_DATA_DISKUSED_MAIN_PERC
+                DGB_DATA_DISKUSED_TEST_HR DGB_DATA_DISKUSED_TEST_KB DGB_DATA_DISKUSED_TEST_PERC
+                DGB_DATA_DISKUSED_REGTEST_HR DGB_DATA_DISKUSED_REGTEST_KB DGB_DATA_DISKUSED_REGTEST_PERC
+                DGB_DATA_DISKUSED_SIGNET_HR DGB_DATA_DISKUSED_SIGNET_KB DGB_DATA_DISKUSED_SIGNET_PERC
+                IPFS_DATA_DISKUSED_HR IPFS_DATA_DISKUSED_KB IPFS_DATA_DISKUSED_PERC
+            )
+        fi
+
+        # Update diginode.settings file if it exists - all the values in one go
         if [ -f "$DGNT_SETTINGS_FILE" ]; then
-            sed -i -e "/^BOOT_DISKFREE_HR=/s|.*|BOOT_DISKFREE_HR=\"$BOOT_DISKFREE_HR\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^BOOT_DISKFREE_KB=/s|.*|BOOT_DISKFREE_KB=\"$BOOT_DISKFREE_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^BOOT_DISKUSED_HR=/s|.*|BOOT_DISKUSED_HR=\"$BOOT_DISKUSED_HR\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^BOOT_DISKUSED_KB=/s|.*|BOOT_DISKUSED_KB=\"$BOOT_DISKUSED_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^BOOT_DISKUSED_PERC=/s|.*|BOOT_DISKUSED_PERC=\"$BOOT_DISKUSED_PERC\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_TOTALDISK_KB=/s|.*|DGB_DATA_TOTALDISK_KB=\"$DGB_DATA_TOTALDISK_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKFREE_HR=/s|.*|DGB_DATA_DISKFREE_HR=\"$DGB_DATA_DISKFREE_HR\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKFREE_KB=/s|.*|DGB_DATA_DISKFREE_KB=\"$DGB_DATA_DISKFREE_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_HR=/s|.*|DGB_DATA_DISKUSED_HR=\"$DGB_DATA_DISKUSED_HR\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_KB=/s|.*|DGB_DATA_DISKUSED_KB=\"$DGB_DATA_DISKUSED_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_PERC=/s|.*|DGB_DATA_DISKUSED_PERC=\"$DGB_DATA_DISKUSED_PERC\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_MAIN_HR=/s|.*|DGB_DATA_DISKUSED_MAIN_HR=\"$DGB_DATA_DISKUSED_MAIN_HR\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_MAIN_KB=/s|.*|DGB_DATA_DISKUSED_MAIN_KB=\"$DGB_DATA_DISKUSED_MAIN_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_MAIN_PERC=/s|.*|DGB_DATA_DISKUSED_MAIN_PERC=\"$DGB_DATA_DISKUSED_MAIN_PERC\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_TEST_HR=/s|.*|DGB_DATA_DISKUSED_TEST_HR=\"$DGB_DATA_DISKUSED_TEST_HR\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_TEST_KB=/s|.*|DGB_DATA_DISKUSED_TEST_KB=\"$DGB_DATA_DISKUSED_TEST_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_TEST_PERC=/s|.*|DGB_DATA_DISKUSED_TEST_PERC=\"$DGB_DATA_DISKUSED_TEST_PERC\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_REGTEST_HR=/s|.*|DGB_DATA_DISKUSED_REGTEST_HR=\"$DGB_DATA_DISKUSED_REGTEST_HR\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_REGTEST_KB=/s|.*|DGB_DATA_DISKUSED_REGTEST_KB=\"$DGB_DATA_DISKUSED_REGTEST_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_REGTEST_PERC=/s|.*|DGB_DATA_DISKUSED_REGTEST_PERC=\"$DGB_DATA_DISKUSED_REGTEST_PERC\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_SIGNET_HR=/s|.*|DGB_DATA_DISKUSED_SIGNET_HR=\"$DGB_DATA_DISKUSED_SIGNET_HR\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_SIGNET_KB=/s|.*|DGB_DATA_DISKUSED_SIGNET_KB=\"$DGB_DATA_DISKUSED_SIGNET_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^DGB_DATA_DISKUSED_SIGNET_PERC=/s|.*|DGB_DATA_DISKUSED_SIGNET_PERC=\"$DGB_DATA_DISKUSED_SIGNET_PERC\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^IPFS_DATA_DISKUSED_HR=/s|.*|IPFS_DATA_DISKUSED_HR=\"$IPFS_DATA_DISKUSED_HR\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^IPFS_DATA_DISKUSED_KB=/s|.*|IPFS_DATA_DISKUSED_KB=\"$IPFS_DATA_DISKUSED_KB\"|" $DGNT_SETTINGS_FILE
-            sed -i -e "/^IPFS_DATA_DISKUSED_PERC=/s|.*|IPFS_DATA_DISKUSED_PERC=\"$IPFS_DATA_DISKUSED_PERC\"|" $DGNT_SETTINGS_FILE
+            local sed_args=() name
+            for name in "${settings_updates[@]}"; do
+                sed_args+=(-e "/^${name}=/s|.*|${name}=\"${!name}\"|")
+            done
+            sed -i "${sed_args[@]}" $DGNT_SETTINGS_FILE
         fi
 
 }
@@ -6448,8 +6431,10 @@ if [ "$SWAP_ASK_CHANGE" = "YES" ] && [ "$UNATTENDED_MODE" == false ]; then
 
         # Now to check if the user pressed OK or Cancel
         exitstatus=$?
+        # Keep only the digits: dialog can return the size padded with spaces, which fallocate rejects
+        SWAP_TARG_SIZE_MB="${SWAP_TARG_SIZE_MB//[^0-9]/}"
         if [ $exitstatus = 0 ]; then
-            printf "%b You chose to create a swap file: $SWAP_TARG_SIZE_MB Mb\\n" "${INFO}"
+            printf "%b You chose to create a swap file: $SWAP_TARG_SIZE_MB MB\\n" "${INFO}"
         else
             printf "%b You exited when choosing a swap file size.\\n" "${INFO}"
             printf "\\n"
@@ -6457,7 +6442,7 @@ if [ "$SWAP_ASK_CHANGE" = "YES" ] && [ "$UNATTENDED_MODE" == false ]; then
         fi
 
         # Check the entered value is big enough
-        if [ "$SWAP_TARG_SIZE_MB" -lt "$SWAP_MIN_SIZE_MB" ]; then
+        if [ "${SWAP_TARG_SIZE_MB:-0}" -lt "$SWAP_MIN_SIZE_MB" ]; then
             dialog --no-shadow --keep-tite --backtitle "Swap file size is too small" --title "Swap file size is too small" --msgbox "\nThe swap file size you entered is not big enough." 7 ${c}
             printf "%b The swap file size you entered was too small.\\n" "${INFO}"
             skip_if_reentering_swap_size="yes"
@@ -6851,56 +6836,101 @@ swap_do_change() {
 
         elif [ "$detected_os" = "ubuntu" ] || [ "$detected_os" = "debian" ]; then
 
-            # Append M units to target swap file size
-            SWAP_TARG_SIZE_MB="${SWAP_TARG_SIZE_MB}M"
+            # Keep only the digits of the size (it can come padded with spaces, or from diginode.settings)
+            local swap_size_mb="${SWAP_TARG_SIZE_MB//[^0-9]/}"
+            local swap_new="${SWAP_FILE}.new"
+            local swap_ok="YES"
+            local fstab_changed="NO"
+            local old_swap
 
-            # If the swap file already exists, but is too small
-            if [ "$SWAP_TOO_SMALL" = "YES" ]; then
+            # Make the new swap file first, next to where it will go, so if anything fails the existing swap is left as it was
+            local swap_free_mb
+            swap_free_mb=$(df --output=avail -m "$(dirname "$SWAP_FILE")" 2>/dev/null | tail -1 | tr -d ' ')
 
-                # Disable existing swap file
+            str="Allocate ${swap_size_mb}MB for new swap file..."
+            printf "%b %s..." "${INFO}" "${str}"
+            rm -f "$swap_new"
+            # Check there is room first (with 1GB to spare): dd, used where fallocate doesn't work, would fill the disk
+            if [ -z "$swap_size_mb" ] || [ "$swap_size_mb" -eq 0 ]; then
+                printf "%b%b %s Failed!\\n" "${OVER}" "${CROSS}" "${str}"
+                printf "%b No swap file size was given.\\n" "${INDENT}"
+                swap_ok="NO"
+            elif [ -z "$swap_free_mb" ] || [ "$swap_free_mb" -lt $(( swap_size_mb + 1024 )) ]; then
+                printf "%b%b %s Failed!\\n" "${OVER}" "${CROSS}" "${str}"
+                printf "%b Not enough free disk space: ${swap_size_mb}MB needed (plus 1GB to spare), ${swap_free_mb:-0}MB free.\\n" "${INDENT}"
+                swap_ok="NO"
+            elif { fallocate -l "${swap_size_mb}M" "$swap_new" 2>/dev/null || dd if=/dev/zero of="$swap_new" bs=1M count="$swap_size_mb" status=none 2>/dev/null; }; then
+                printf "%b%b %s Done!\\n" "${OVER}" "${TICK}" "${str}"
+            else
+                printf "%b%b %s Failed!\\n" "${OVER}" "${CROSS}" "${str}"
+                rm -f "$swap_new"
+                swap_ok="NO"
+            fi
+
+            # Secure it (root only) and mark it as swap
+            if [ "$swap_ok" = "YES" ]; then
+                str="Set up new swap file..."
+                printf "%b %s..." "${INFO}" "${str}"
+                if chown root:root "$swap_new" && chmod 0600 "$swap_new" && mkswap "$swap_new" > /dev/null 2>&1; then
+                    printf "%b%b %s Done!\\n" "${OVER}" "${TICK}" "${str}"
+                else
+                    printf "%b%b %s Failed!\\n" "${OVER}" "${CROSS}" "${str}"
+                    swap_ok="NO"
+                fi
+            fi
+
+            # If the existing swap file is too small, turn it off and remove it from the fstab file. Only swap files are
+            # turned off: a zram swap in memory (Raspberry Pi OS and others add one) stays on, as it adds to the total.
+            if [ "$swap_ok" = "YES" ] && [ "$SWAP_TOO_SMALL" = "YES" ]; then
+
                 str="Disable existing swap file..."
-                printf "\\n%b %s..." "${INFO}" "${str}"
-                swapoff -a
+                printf "%b %s..." "${INFO}" "${str}"
+                while read -r old_swap; do
+                    swapoff "$old_swap" 2>/dev/null
+                done < <(awk 'NR > 1 && $2 == "file" { print $1 }' /proc/swaps)
                 printf "%b%b %s Done!\\n" "${OVER}" "${TICK}" "${str}"
 
-                # Remove swap file entry from fstab file
                 str="Deleting swap entry from fstab file..."
-                printf "\\n%b %s..." "${INFO}" "${str}"
-                sudo sed -i.bak '/swap/d' /etc/fstab
+                printf "%b %s..." "${INFO}" "${str}"
+                sed -i.bak -E '/^[^#]*[[:space:]]swap[[:space:]]/d' /etc/fstab
+                fstab_changed="YES"
                 printf "%b%b %s Done!\\n" "${OVER}" "${TICK}" "${str}"
 
             fi
 
-           # Allocate space for new swap file
-            str="Allocate ${SWAP_TARG_SIZE_MB}B for new swap file..."
-            printf "%b %s..." "${INFO}" "${str}"
-            fallocate -l "$SWAP_TARG_SIZE_MB" "$SWAP_FILE"
-            printf "%b%b %s Done!\\n" "${OVER}" "${TICK}" "${str}"
+            # Put the new swap file in place and turn it on
+            if [ "$swap_ok" = "YES" ]; then
+                str="Activate new swap file..."
+                printf "%b %s..." "${INFO}" "${str}"
+                if mv -f "$swap_new" "$SWAP_FILE" && swapon "$SWAP_FILE" 2>/dev/null; then
+                    printf "%b%b %s Done!\\n" "${OVER}" "${TICK}" "${str}"
+                else
+                    printf "%b%b %s Failed!\\n" "${OVER}" "${CROSS}" "${str}"
+                    swap_ok="NO"
+                fi
+            fi
 
-            # Mark new file as swap
-            printf "%b Set up new swap file...\\n" "${INFO}"
-            mkswap "$SWAP_FILE"       
-            
-            # Secure swap file
-            str="Assign root as swap file owner..."
-            printf "%b %s..." "${INFO}" "${str}"
-            chown root:root $SWAP_FILE
-            printf "%b%b %s Done!\\n" "${OVER}" "${TICK}" "${str}"
-
-            # Secure swap file
-            str="Give root read/write permissions for swap file..."
-            printf "%b %s..." "${INFO}" "${str}"
-            chmod 0600 $SWAP_FILE
-            printf "%b%b %s Done!\\n" "${OVER}" "${TICK}" "${str}"
-
-            # Activate new swap file
-            str="Activate new swap file..."
-            printf "%b %s..." "${INFO}" "${str}"
-            swapon "$SWAP_FILE"
-            printf "%b%b %s Done!\\n" "${OVER}" "${TICK}" "${str}" 
+            # If anything failed, put the existing swap back as it was
+            if [ "$swap_ok" = "NO" ]; then
+                rm -f "$swap_new"
+                if [ "$fstab_changed" = "YES" ] && [ -f /etc/fstab.bak ]; then
+                    cp /etc/fstab.bak /etc/fstab
+                fi
+                swapon -a 2>/dev/null
+                printf "\\n"
+                printf "%b %bWARNING: The new swap file could not be created.%b\\n" "${WARN}" "${COL_LIGHT_RED}" "${COL_NC}"
+                printf "%b Your existing swap has been left as it was. DigiNode Setup will carry on, but your\\n" "${INDENT}"
+                printf "%b DigiNode may run short of memory. For help, ask in the DigiNode Tools Telegram group:\\n" "${INDENT}"
+                printf "%b $SOCIAL_TELEGRAM_URL\\n" "${INDENT}"
+            fi
 
             #If we are using a Pi, booting from microSD, and we need a USB stick for the swap, tell the user to prepare one
-            if [[ "${IS_RPI}" = "YES" ]] && [[ "$IS_MICROSD" = "YES" ]] && [[ "$REQUIRE_USB_STICK_FOR_SWAP" = "YES" ]]; then
+            if [ "$swap_ok" = "NO" ]; then
+
+                # Nothing to add to the fstab file
+                :
+
+            elif [[ "${IS_RPI}" = "YES" ]] && [[ "$IS_MICROSD" = "YES" ]] && [[ "$REQUIRE_USB_STICK_FOR_SWAP" = "YES" ]]; then
 
                 # Get the UUID of the USB stick with the swap file
                 str="Lookup UUID of USB stick..."
@@ -6925,7 +6955,7 @@ swap_do_change() {
                 # Make new swap file available at boot
                 str="Make swap file available at next boot..."
                 printf "%b %s..." "${INFO}" "${str}"
-                sudo sed -i.bak '/swap/d' /etc/fstab
+                sed -i.bak -E '/^[^#]*[[:space:]]swap[[:space:]]/d' /etc/fstab
                 echo "$SWAP_FILE none swap defaults 0 0" >> /etc/fstab
                 printf "%b%b %s Done!\\n" "${OVER}" "${TICK}" "${str}" 
 
@@ -10841,33 +10871,18 @@ welcomeDialogs() {
 
 }
 
-# Request that users donate if they find DigiNode Setup useful
+# Ask users to support DigiNode Tools. Same wording as DigiNode Dashboard's quit message, and the same DGB address and
+# QR code (the current one from dgb-donate.json, see get_dgb_donation_qrcode)
 donationDialog() {
 
-dialog --no-shadow --keep-tite --colors --backtitle "Please donate to support DigiNode Tools" --title "Please donate to support DigiNode Tools" --no-collapse --msgbox "
-\Z4DigiNode Tools is DONATIONWARE.\Z0 If you find it useful, please sponsor or donate to support future development:
+    local line qr_text=""
+    get_dgb_donation_qrcode
+    for line in "${DGB_DONATION_QR[@]}"; do
+        qr_text+="                  ${line}\n"
+    done
 
-                   \Z4${DGNT_SPONSORS_URL}\Z0
-
-Alternatively, donate DigiByte (DGB):
-
-                  ▄▄▄▄▄▄▄  ▄    ▄ ▄▄▄▄▄ ▄▄▄▄▄▄▄  
-                  █ ▄▄▄ █ ▀█▄█▀▀██  █▄█ █ ▄▄▄ █  
-                  █ ███ █ ▀▀▄▀▄▀▄ █▀▀▄█ █ ███ █  
-                  █▄▄▄▄▄█ █ █ ▄ ▄▀▄▀▄ █ █▄▄▄▄▄█  
-                  ▄▄▄▄▄ ▄▄▄▄▄ █▄▄▀▄▄▄ ▄▄ ▄ ▄ ▄   
-                  █ ▄▀ ▄▄▄▀█ ▄▄ ▄▄▀  ▀█▄▀██▄ ▄▀  
-                   ▀▀ ▄▀▄  █▀█ ▄ ▀ ▄  █  ▀▀█▄█▀  
-                   █ █▀▄▄▀█ █ ▀▄▀▄██▄▀▄██▀▀▄ ▀▀  
-                  ▄█▀ █▀▄▄    █▄█▀▄▄▀▀▄ ▀  █▄ ▀  
-                  █ ▄██ ▄▀▀█ ▄▄█ ▄█▀▄▀▄█▀▀█▀▄▀▀  
-                  █ ██▄ ▄▄ ▄▀█ ▄███▄▄▀▄▄▄▄▄▄▄▀   
-                  ▄▄▄▄▄▄▄ █▀▄ ▀ █▄▄▄ ██ ▄ █ ▀▀▀  
-                  █ ▄▄▄ █ ▄█▀ █▄█▀▄▄▀▀█▄▄▄██▄▄█  
-                  █ ███ █ █ ▀▄▄ ▀▄ ███  ▄█▄  █▀  
-                  █▄▄▄▄▄█ █  █▄  █▄▄ ▀▀  ▀▄█▄▀   
-
-           dgb1qv8psxjeqkau5s35qwh75zy6kp95yhxxw0d3kup" 30 70
+    # dialog turns typed line breaks into spaces, so every line break here is \n
+    dialog --no-shadow --keep-tite --colors --backtitle "Please support DigiNode Tools" --title "Please support DigiNode Tools" --no-collapse --msgbox "\nRunning and monitoring your DigiByte node with DigiNode Tools is free, but it isn't free to make. It only keeps improving because people sponsor it. Without that support, I can't keep giving it the time it needs. If you run a DigiNode, please sponsor me. It really does make a difference. Thank you, Olly\n\n        Sponsor or donate: \Z4${DGNT_SPONSORS_URL}\Z0\n\nAlternatively, donate DigiByte (DGB):\n\n${qr_text}\n           ${DGB_DONATION_ADDRESS}" 34 70
 }
 
 # Request that users donate if they find DigiNode Setup useful
@@ -10879,7 +10894,7 @@ if [ "$DIGINODE_DISCLAIMER" != "I Agree" ]; then
     DISCLAIMER="\n
     \Z4DigiNode Tools Software Disclaimer\Z0\n\n
     By selecting 'I Agree', you acknowledge and agree to the following terms:\n\n
-    1. \Z4No Warranty\Z0: The DigiNode Tools software is provided \"as is\", without warranty of any kind, express or implied. In no event shall the author, copyright holder, or distributor of this software be liable for any claim, damages, or other liabilities, arising from its use. DigiNode Tools is offered as donationware, meaning it is available for use free of charge and relies on donations from its users.\n\n
+    1. \Z4No Warranty\Z0: The DigiNode Tools software is provided \"as is\", without warranty of any kind, express or implied. In no event shall the author, copyright holder, or distributor of this software be liable for any claim, damages, or other liabilities, arising from its use. DigiNode Tools is free to use, and its development is supported by its sponsors.\n\n
     2. \Z4No Liability for Loss of Funds\Z0: The creator of DigiNode Tools shall not be held liable for any losses, damages, or issues arising from the use of the integrated DigiByte wallet or any cryptocurrency transactions conducted through it. This includes, but is not limited to, losses due to fluctuations in cryptocurrency value, technical errors in the software, transaction failures, unauthorized access, security breaches, or any other issues related to the use, storage, or management of DigiByte within the wallet.\n\n
     3. \Z4User Responsibility\Z0: You, as the user, are solely responsible for the security and backup of your DigiByte and other digital assets. It is your responsibility to take appropriate measures to safeguard your funds, including maintaining reliable backups of your digital assets and private keys.\n\n
     4. \Z4Acceptance of Risk\Z0: You acknowledge that the use of DigiNode Tools and interaction with blockchain technology carries inherent risks. You hereby assume full responisbility for the risks associated with the use of DigiNode Tools and its DigiByte wallet.\n\n
@@ -11556,12 +11571,13 @@ display_featured_sponsors() {
     echo ""
 }
 
-# Show the DGB address to donate to, with its QR code. Each donation should go to a new address, so the current one is
+# The DGB address to donate to, with its QR code. Each donation should go to a new address, so the current one is
 # fetched from dgb-donate.json in the diginode-sponsors repo (kept up to date by its "Update DGB donations" Action). If it
 # can't be fetched, or doesn't look right, the original donation address is shown instead (it still works).
-display_dgb_donation_qrcode() {
+# Sets DGB_DONATION_ADDRESS and DGB_DONATION_QR (an array of lines).
+get_dgb_donation_qrcode() {
 
-    local donate_json dgb_address line
+    local donate_json dgb_address
     local -a qr_lines=(
         "▄▄▄▄▄▄▄  ▄    ▄ ▄▄▄▄▄ ▄▄▄▄▄▄▄"
         "█ ▄▄▄ █ ▀█▄█▀▀██  █▄█ █ ▄▄▄ █"
@@ -11601,11 +11617,20 @@ display_dgb_donation_qrcode() {
         fi
     fi
 
-    for line in "${qr_lines[@]}"; do
+    DGB_DONATION_ADDRESS="$dgb_address"
+    DGB_DONATION_QR=("${qr_lines[@]}")
+}
+
+# Print the DGB donation QR code and address
+display_dgb_donation_qrcode() {
+
+    local line
+    get_dgb_donation_qrcode
+    for line in "${DGB_DONATION_QR[@]}"; do
         echo "                      $line"
     done
     echo ""
-    echo "               $dgb_address"
+    echo "               $DGB_DONATION_ADDRESS"
 }
 
 donation_qrcode() {
@@ -11682,7 +11707,7 @@ get_dgb2_wallet_balance() {
             DGB2_WALLET_BALANCE_DECIMAL=$(echo $DGB2_WALLET_BALANCE | cut -d'.' -f2)
             DGB2_WALLET_BALANCE_INTEGER=$(echo $DGB2_WALLET_BALANCE | cut -d'.' -f1)
             DGB2_WALLET_BALANCE_INTEGER=$(printf "%'d" $DGB2_WALLET_BALANCE_INTEGER)
-            DGB2_WALLET_BALANCE=${DGB_WALLET_BALANCE_INTEGER}.${DGB2_WALLET_BALANCE_DECIMAL}
+            DGB2_WALLET_BALANCE=${DGB2_WALLET_BALANCE_INTEGER}.${DGB2_WALLET_BALANCE_DECIMAL}
         fi
     fi
 }
@@ -12979,7 +13004,7 @@ if [ ! "$UNATTENDED_MODE" == true ]; then
         opt4b=" Mainnet and testnet both on clearnet."
 
         # Display the information to the user
-        UpdateCmd=$(dialog --no-shadow --keep-tite --colors --backtitle "DigiByte Tor Selection" --title "DigiByte Tor Selection" --cancel-label "Exit" --menu "\nPlease choose whether to run your DigiByte Nodes over Tor.\n\nRunning a DigiByte node over Tor hides your IP address, enhancing privacy and security by making it harder for others to trace your blockchain activity. In contrast, running a node over clearnet uses the regular internet, exposing your IP address and location, but generally offers faster connectivity.\n\nFor the Digibyte network, having more Tor nodes increases the overall privacy and security of the network, making it more resilient against surveillance and attacks.\n\nLearn more about Tor: https://www.torproject.org/\n\n" 22 76 4 \
+        UpdateCmd=$(dialog --no-shadow --keep-tite --colors --backtitle "DigiByte Tor Selection" --title "DigiByte Tor Selection" --cancel-label "Exit" --menu "\nPlease choose whether to run your DigiByte Nodes over Tor.\n\nRunning a DigiByte node over Tor hides your IP address, enhancing privacy and security by making it harder for others to trace your blockchain activity. In contrast, running a node over clearnet uses the regular internet, exposing your IP address and location, but generally offers faster connectivity.\n\nFor the Digibyte network, having more Tor nodes increases the overall privacy and security of the network, making it more resilient against surveillance and attacks.\n\nLearn more about Tor: https://www.torproject.org/" 24 76 4 \
         "${opt1a}"  "${opt1b}" \
         "${opt2a}"  "${opt2b}" \
         "${opt3a}"  "${opt3b}" \
@@ -13111,7 +13136,7 @@ if [ ! "$UNATTENDED_MODE" == true ]; then
         opt4b=" Mainnet and testnet both on clearnet."
 
         # Display the information to the user
-        UpdateCmd=$(dialog --no-shadow --keep-tite --colors --backtitle "DigiByte Tor Selection" --title "DigiByte Tor Selection" --no-label "Cancel" --radiolist "\nPlease choose whether to run your DigiByte Nodes over Tor.\n\nRunning a DigiByte node over Tor hides your IP address, enhancing privacy and security by making it harder for others to trace your blockchain activity. In contrast, running a node over clearnet uses the regular internet, exposing your IP address and location, but generally offers faster connectivity.\n\nFor the Digibyte network, having more Tor nodes increases the overall privacy and security of the network, making it more resilient against surveillance and attacks.\n\nLearn more about Tor: https://www.torproject.org/\n\n" 22 76 4 \
+        UpdateCmd=$(dialog --no-shadow --keep-tite --colors --backtitle "DigiByte Tor Selection" --title "DigiByte Tor Selection" --no-label "Cancel" --radiolist "\nPlease choose whether to run your DigiByte Nodes over Tor.\n\nRunning a DigiByte node over Tor hides your IP address, enhancing privacy and security by making it harder for others to trace your blockchain activity. In contrast, running a node over clearnet uses the regular internet, exposing your IP address and location, but generally offers faster connectivity.\n\nFor the Digibyte network, having more Tor nodes increases the overall privacy and security of the network, making it more resilient against surveillance and attacks.\n\nLearn more about Tor: https://www.torproject.org/" 24 76 4 \
         "${opt1a}"  "${opt1b}" "${DGB_TOR_DUALNODE_FLAG}" \
         "${opt2a}"  "${opt2b}" "${DGB_TOR_MAINNET_ONLY_FLAG}" \
         "${opt3a}"  "${opt3b}" "${DGB_TOR_TESTNET_ONLY_FLAG}" \
@@ -13389,7 +13414,7 @@ fi
 dgb_cli() {
 
     local cli=($DGB_CLI $DGB_CLI_TIMEOUT)
-    if [ "$(id -u)" -eq 0 ] && [ "$USER_ACCOUNT" != "" ] && [ "$USER_ACCOUNT" != "root" ]; then
+    if [ "$EUID" -eq 0 ] && [ "$USER_ACCOUNT" != "" ] && [ "$USER_ACCOUNT" != "root" ]; then
         cli=(sudo -u "$USER_ACCOUNT" "${cli[@]}")
     fi
 
@@ -13606,7 +13631,16 @@ query_digibyte_tor() {
 query_digibyte_port() {
 
     # Get primary DigiByte Node listening port
-    DGB_LISTEN_PORT_QUERY=$(dgb_cli getnetworkinfo 2>/dev/null | jq .localaddresses[0].port)
+    # (the first "port" in getnetworkinfo is localaddresses[0].port - read without jq, which is slow to start on a
+    # Raspberry Pi: "null" if the node answered but has no local address, as jq gave, empty if it didn't answer)
+    local dgb_port_info dgb_port_re='"port":[[:space:]]*([0-9]+)'
+    dgb_port_info=$(dgb_cli getnetworkinfo 2>/dev/null)
+    DGB_LISTEN_PORT_QUERY=""
+    if [[ $dgb_port_info =~ $dgb_port_re ]]; then
+        DGB_LISTEN_PORT_QUERY=${BASH_REMATCH[1]}
+    elif [ -n "$dgb_port_info" ]; then
+        DGB_LISTEN_PORT_QUERY="null"
+    fi
     if [ "$DGB_LISTEN_PORT_QUERY" != "" ]; then
         DGB_LISTEN_PORT=$DGB_LISTEN_PORT_QUERY
         DGB_LISTEN_PORT_LIVE="YES" # We have a live value direct from digibyte-cli
@@ -13682,7 +13716,14 @@ query_digibyte_port() {
     if [ "$SETUP_DUAL_NODE" = "YES" ] || [ "$DGB_DUAL_NODE" = "YES" ]; then
 
         # Get secondary DigiByte Node listening port
-        DGB2_LISTEN_PORT_QUERY=$(dgb_cli -testnet getnetworkinfo 2>/dev/null | jq .localaddresses[0].port)
+        # (read without jq, as for the primary node above)
+        dgb_port_info=$(dgb_cli -testnet getnetworkinfo 2>/dev/null)
+        DGB2_LISTEN_PORT_QUERY=""
+        if [[ $dgb_port_info =~ $dgb_port_re ]]; then
+            DGB2_LISTEN_PORT_QUERY=${BASH_REMATCH[1]}
+        elif [ -n "$dgb_port_info" ]; then
+            DGB2_LISTEN_PORT_QUERY="null"
+        fi
         if [ "$DGB2_LISTEN_PORT_QUERY" != "" ]; then
             DGB2_LISTEN_PORT=$DGB2_LISTEN_PORT_QUERY
             DGB2_LISTEN_PORT_LIVE="YES" # We have a live value direct from digibyte-cli
@@ -21747,30 +21788,27 @@ digifact_randomize() {
 
     if [[ -f $digifacts_file ]]; then
 
-        # Get all keys from the JSON file into a bash array
-        local keys=($(jq -r 'keys[]' "$digifacts_file"))
+        # Pick a random DigiFact (never the one shown last time) and read its title and content, all with one jq run -
+        # jq is slow to start on a Raspberry Pi, and this runs every minute while DigiNode Dashboard is open.
+        # The three values come back separated by the ASCII unit separator, so the content can contain anything else.
+        local picked random_key
+        picked=$(jq -j --argjson r "$RANDOM" --arg last "$last_digifact_key" '
+            (keys - [$last]) as $k
+            | if ($k | length) == 0 then empty
+              else $k[$r % ($k | length)] as $key
+                   | $key + "\u001f" + (.[$key].title // "" | tostring) + "\u001f" + (.[$key].content // "" | tostring)
+              end' "$digifacts_file" 2>/dev/null)
+        [ -z "$picked" ] && return
 
-        # Count the number of keys (digifacts) in the JSON file
-        local count=${#keys[@]}
-
-        # Generate a random number between 0 (inclusive) and the number of keys (exclusive)
-        local random_index=$(( RANDOM % count ))
-
-        # Fetch the key corresponding to the random index
-        local random_key="${keys[$random_index]}"
-
-        # Ensure the new random digifact doesn't match the previous one
-        while [ "$random_key" == "$last_digifact_key" ]; do
-            random_index=$(( RANDOM % count ))
-            random_key="${keys[$random_index]}"
-        done
+        random_key=${picked%%$'\x1f'*}
+        picked=${picked#*$'\x1f'}
 
         # Update the last shown digifact key
-        last_digifact_key="$random_key"  # changed from local to global to remember the last key
+        last_digifact_key="$random_key"  # global, to remember the last key
 
         # Update the global digifact_title and digifact_content variables
-        digifact_title=$(jq -r ".\"$random_key\".title" "$digifacts_file")
-        digifact_content=$(jq -r ".\"$random_key\".content" "$digifacts_file")
+        digifact_title=${picked%%$'\x1f'*}
+        digifact_content=${picked#*$'\x1f'}
 
         # Replace \n in string with <br> temporarily so it does not get interpreted prematurely
         digifact_content="${digifact_content//<br>/\\n}"
