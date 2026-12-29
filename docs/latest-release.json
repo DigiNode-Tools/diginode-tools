@@ -1,42 +1,86 @@
 {
   "name": "DigiNode Tools",
-  "version": "26.11.02",
-  "tag": "v26.11.02",
-  "date": "2026-11-17",
-  "summary": "Sponsors Preview, automatic Raspberry Pi bootloader updates and more.",
+  "version": "26.12.01",
+  "tag": "v26.12.01",
+  "date": "2026-12-29",
+  "summary": "Faster DigiNode Dashboard, sync progress bars, usage bars and more.",
   "highlights": [
     {
-      "type": "New",
-      "title": "Sponsors Preview"
+      "type": "Improvement",
+      "title": "Faster DigiNode Dashboard"
     },
     {
-      "type": "New",
-      "title": "Automatic Raspberry Pi bootloader updates"
+      "type": "Improvement",
+      "title": "Sync progress bars"
     },
     {
-      "type": "New",
-      "title": "Raspberry Pi power and temperature warnings"
+      "type": "Improvement",
+      "title": "Usage bars"
     },
     {
-      "type": "New",
-      "title": "What's new after an update"
+      "type": "Improvement",
+      "title": "Wallet rescan and index progress"
     },
     {
-      "type": "New",
-      "title": "Operating system on DigiNode Dashboard"
+      "type": "Improvement",
+      "title": "Fewer port forwarding warnings"
+    },
+    {
+      "type": "Improvement",
+      "title": "Simpler CPU USAGE"
+    },
+    {
+      "type": "Improvement",
+      "title": "Hide the network section completely"
+    },
+    {
+      "type": "Improvement",
+      "title": "Hide your wallet balance"
+    },
+    {
+      "type": "Improvement",
+      "title": "Test your ports again"
+    },
+    {
+      "type": "Improvement",
+      "title": "No more DigiAsset Node row"
+    },
+    {
+      "type": "Improvement",
+      "title": "Sponsor message in DigiNode Setup"
     },
     {
       "type": "Fix",
-      "title": "Security updates on Raspberry Pi OS"
+      "title": "Errors when a node is very busy"
     },
     {
       "type": "Fix",
-      "title": "Tidier DigiNode Dashboard"
+      "title": "Testnet sync progress at the start of a sync"
+    },
+    {
+      "type": "Fix",
+      "title": "Testnet wallet balance"
+    },
+    {
+      "type": "Fix",
+      "title": "Free memory on DigiNode Dashboard"
+    },
+    {
+      "type": "Fix",
+      "title": "Swap file on new installs"
+    },
+    {
+      "type": "Fix",
+      "title": "All four Tor choices on screen"
+    },
+    {
+      "type": "Fix",
+      "title": "Customize link"
     }
   ],
   "release_notes_url": "https://diginode.tools/release-notes/",
-  "github_url": "https://github.com/DigiNode-Tools/diginode-tools/releases/tag/v26.11.02",
-  "next_release": "2026-12-01",
+  "github_url": "https://github.com/DigiNode-Tools/diginode-tools/releases/tag/v26.12.01",
+  "next_release": "2027-01-12",
   "release_schedule": "Every other Tuesday",
   "schedule": {
     "first_release_day": "2026-10-20",

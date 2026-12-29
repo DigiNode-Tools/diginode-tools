@@ -48,7 +48,7 @@
 # Do not change this number or the mechanism for installing updates may no longer work.
 
 DGNT_VER_LOCAL=26.12.02
-# Last Updated: 2026-12-01
+# Last Updated: 2026-12-29
 
 # Convert to a fixed width string of 9 characters to display in the script
 DGNT_VER_LOCAL_FW=$(printf "%-9s" "v$DGNT_VER_LOCAL")
